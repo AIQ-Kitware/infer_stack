@@ -968,3 +968,17 @@ rendered Compose services on a simulated four-GPU SM120 host confirmed that the
 merge preserves the existing Inkling vLLM, DeepSeek and Nanbeige launch specs.
 The pinned Nanbeige profile has also completed live generation and tool calls
 on four SM120 GPUs.
+
+## 2026-12-01 13:45:05 -0500
+
+GPT-6 (Codex, runtime variant unavailable). Prepare the current development line
+for release and recover the lease creation display from 0d3fc34. The original
+patch targeted a retired local TUI. The remote dashboard now gets the same
+ledger timestamp through status and tolerates authorities on older releases.
+Renewal updates heartbeat while creation remains the ordering and display value.
+
+The request observation branch is still a design proposal. The lease change
+uses fields already stored by the ledger and requires no data migration.
+The targeted CLI and control suite passed 97 tests. The Python 3.14 suite
+passed 1,539 tests with 13 skips and one terminal color assertion failure.
+That assertion passed with a color-capable terminal environment.

@@ -358,6 +358,31 @@ def test_leases_gpu_and_running_labels():
     assert _gpu_label('gX', observed, assignments) == '-'     # unknown
 
 
+def test_lease_status_preserves_creation_on_renewal(monkeypatch, capsys):
+    from infer_stack.cli import commands_leasing as cl
+    from infer_stack.leasing import Catalog, Controller, Ledger, NullBackend, SqliteStore
+
+    created_at = now = 1767225600.0
+    ledger = Ledger(SqliteStore(':memory:'), clock=lambda: now)
+    controller = Controller(ledger, NullBackend())
+    endpoints = Catalog.from_dict(CATALOG).resolve_names(['qwen-coder'])
+    older = controller.acquire('alice', endpoints).lease
+    now += 3600
+    newer = controller.acquire('bob', endpoints).lease
+    now += 3600
+    ledger.renew(older.id, ttl_seconds=None)
+    monkeypatch.setattr(cl, '_open_controller', lambda config: controller)
+
+    LeasesCLI.main(argv=['--json'])
+    rows = json.loads(capsys.readouterr().out)['leases']
+    assert [row['id'] for row in rows] == [older.id, newer.id]
+    assert rows[0]['created_at'] == created_at
+    assert rows[0]['heartbeat_at'] == now
+
+    LeasesCLI.main(argv=[])
+    assert 'ttl=inf  created=2026-01-01T00:00:00Z' in capsys.readouterr().out
+
+
 def test_renew_extends(env):
     envf = env.tmp / 'is.env'
     AcquireCLI.main(

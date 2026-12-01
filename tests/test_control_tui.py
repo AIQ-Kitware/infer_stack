@@ -25,7 +25,8 @@ def test_remote_tui_uses_only_typed_transport():
                 return []
             if resource == '/v1/nodes':
                 return {'nodes': [], 'errors': {}}
-            return {'leases': [{'id': 'lease-1', 'owner': 'operator', 'state': 'active', 'endpoints': ['q']}],
+            return {'leases': [{'id': 'lease-1', 'owner': 'operator', 'state': 'active',
+                                'created_at': 1767225600.0, 'endpoints': ['q']}],
                     'deployments': [], 'operations': []}
 
     async def exercise():
@@ -34,7 +35,9 @@ def test_remote_tui_uses_only_typed_transport():
         async with app.run_test(size=(120, 55)) as pilot:
             await pilot.pause()
             assert app.query_one('#catalog', DataTable).row_count == 1
-            assert app.query_one('#leases', DataTable).row_count == 1
+            leases = app.query_one('#leases', DataTable)
+            assert leases.row_count == 1
+            assert '2026-01-01T00:00:00Z' in leases.get_row_at(0)
             app.query_one('#endpoint', Input).value = 'q'
             await pilot.click('#acquire')
             await pilot.pause()
@@ -49,6 +52,7 @@ def test_remote_tui_uses_only_typed_transport():
             second = {'id': 'lease-2', 'owner': 'operator', 'state': 'active', 'endpoints': ['q']}
             first = app.snapshot['leases'][0]
             app._paint({'leases': [first, second], 'deployments': [], 'operations': []}, [], [])
+            assert '-' in leases.get_row_at(1)
             app.query_one('#leases', DataTable).move_cursor(row=1)
             app._paint({'leases': [second, first], 'deployments': [], 'operations': []}, [], [])
             await pilot.click('#release')

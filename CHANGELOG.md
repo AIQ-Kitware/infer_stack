@@ -2,6 +2,11 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Show when a lease was created
+
+- `infer-stack leases` and the remote dashboard show lease creation times in
+  UTC. JSON status includes original creation and last heartbeat in Unix seconds.
+
 ### Preserve literal child arguments after `run --`
 
 - Split the child command before configuration parsing. Numeric-looking tokens
