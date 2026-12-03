@@ -689,7 +689,7 @@ class Catalog:
             # enforce them. Only set when non-empty so existing catalogs keep
             # byte-identical specs.
             spec['placement'] = dict(ep.placement)
-        served = {
+        served: dict[str, Any] = {
             'served_model_name': served_name,
             'hf_model_id': model.hf_model_id,
             'protocol': ep.protocol,

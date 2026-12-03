@@ -445,7 +445,7 @@ class _ProfileBrowser(ModalScreen):
         row = self._selected_row()
         if row and self._state(row) == 'Available':
             action = {'profile-import': 'import', 'profile-edit': 'edit',
-                      'profile-acquire': 'acquire'}.get(event.button.id)
+                      'profile-acquire': 'acquire'}.get(event.button.id or '')
             if action == 'import' or (action and row['backend_compatible']):
                 self.dismiss((row, action))
 

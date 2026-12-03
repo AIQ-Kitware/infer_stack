@@ -993,3 +993,18 @@ builds offline and refreshes dependencies when either input changes.
 
 A clean build produced all six PowerPoints and PDFs. A repeat build worked
 offline, and Git ignored the generated output in both formats.
+
+## 2026-12-03 14:57:54 -0500
+
+OpenAI GPT-6 (runtime variant undetermined). Fix the current ty errors and
+set up a local Pyrefly check. kwconf infers Value types from their defaults,
+so a required string field should have a string annotation and omit the
+None default. Join and export still reject missing fields with kwconf 0.11
+and 0.12. The narrow Pyrefly overrides on namespace and values preserve
+intentional CLI names that shadow Config accessors.
+
+ty 1.1.0 and Pyrefly 1.5.2 with the existing mypy-compatible settings both
+report zero errors. Pyrefly's broader default preset reports 93 errors.
+Of 229 targeted tests, 228 passed and one TUI refresh test failed at
+teardown. The refresh test passed in isolated reruns before and after
+the change.
