@@ -21,23 +21,22 @@ The original technical overview is preserved unchanged.
 
 ## Build
 
-Prerequisites: Node.js 20+ and npm. LibreOffice Impress is optional for PDFs.
-From the repository root:
+Use Make, Node.js 20+, npm, and LibreOffice Impress to build the full suite.
+From the repository root, run the following.
 
 ```sh
 cd presentations/infer-stack
-npm ci
-npm run build
+make
 ```
 
-`npm run build` now generates all six PowerPoints in `build/`. To generate
-only the five audience decks, run `node build-suite.cjs`; to generate one
-or several, pass the corresponding names (`what`, `why`, `how`, `evidence`, `demo`).
-The original `node build.cjs` still builds the technical overview.
+`make` installs dependencies from the npm lockfile and generates all six
+PowerPoints and PDFs in `build/`. For PowerPoints alone, run `npm ci` and
+`npm run build`. After installing dependencies, use `node build-suite.cjs`
+for all five audience decks or pass the deck names to build a subset.
+`node build.cjs` builds the technical overview.
 
 ```sh
-npm run pdf
-# Or export just one already-built deck:
+# Export one already-built deck
 libreoffice --headless --convert-to pdf --outdir build build/infer-stack-why.pptx
 ```
 
@@ -92,6 +91,7 @@ regenerate slides.
   GPU UUIDs, credentials, or raw logs. All tests ran on the same RTX 3090
   (observed PCIe Gen3 x2), one repeat, 512-token generation budget.
 - `package.json` and `package-lock.json`: pinned presentation-only dependencies.
+- `Makefile`: one command to build the complete presentation suite.
 
 The benchmark is a fixed historical snapshot. When adding new results, keep
 historical datasets and update any associated chart bounds, narrative,

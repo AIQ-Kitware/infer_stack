@@ -982,3 +982,14 @@ uses fields already stored by the ledger and requires no data migration.
 The targeted CLI and control suite passed 97 tests. The Python 3.14 suite
 passed 1,539 tests with 13 skips and one terminal color assertion failure.
 That assertion passed with a color-capable terminal environment.
+
+## 2026-12-03 14:28:30 -0500
+
+OpenAI GPT-6 (runtime variant undetermined). Add a single Make command for
+the infer-stack presentations. The existing npm PDF target already handles
+both slide builders and LibreOffice export, so the Makefile delegates to it.
+The install stamp depends on the manifest and lockfile, which keeps repeat
+builds offline and refreshes dependencies when either input changes.
+
+A clean build produced all six PowerPoints and PDFs. A repeat build worked
+offline, and Git ignored the generated output in both formats.
