@@ -233,12 +233,14 @@ class Controller:
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         reclaim_default: str = 'stop',
+        startup_log_dir: Path | None = None,
     ):
         self.ledger = ledger
         self.backend = backend
         self.clock = clock or ledger.clock
         self.sleep = sleep
         self.reclaim_default = reclaim_default
+        self.startup_log_dir = startup_log_dir
         self._lock_path = self._resolve_lock_path()
         # Intra-process serialization (reentrant for nested acquire->reconcile in
         # one thread; blocks other threads, e.g. the TUI's converge-while-monitor).
@@ -2069,7 +2071,12 @@ class Controller:
                 # reconcile) so a timed-out acquire doesn't leave the deployment
                 # LIVE holding a GPU indefinitely -- the readiness analogue of the
                 # ConvergeAborted / PlacementError rollbacks above.
-                self.release(result.lease.id)
+                try:
+                    if self.startup_log_dir is not None:
+                        pending = {gid for gid, _ in wait_result.pending}
+                        self._save_startup_logs(result.lease.id, deployments, pending)
+                finally:
+                    self.release(result.lease.id)
                 released_on_timeout = True
         return AcquireOutcome(
             lease=result.lease,
@@ -2079,6 +2086,33 @@ class Controller:
             applied=apply,
             released_on_timeout=released_on_timeout,
         )
+
+    def _save_startup_logs(self, lease_id: str, deployments: list[Deployment], pending: set[str]) -> None:
+        """Preserve failed Docker engine logs before the lease can remove them."""
+        from tempfile import NamedTemporaryFile
+
+        from .._log import logger
+        from .compose import ComposeBackend
+
+        directory = self.startup_log_dir
+        if directory is None or not isinstance(self.backend, ComposeBackend):
+            return
+        for deployment in deployments:
+            if deployment.id not in pending:
+                continue
+            try:
+                logs = self.backend.deployment_logs(deployment, tail=1000, include_stderr=True)
+                if not logs:
+                    continue
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with NamedTemporaryFile(
+                    mode='w', encoding='utf-8', dir=directory, delete=False,
+                    prefix=f'{deployment.id}-', suffix='.log',
+                ) as file:
+                    file.write(logs.rstrip() + '\n')
+                logger.info('Startup log for lease {} saved to {}', lease_id, file.name)
+            except OSError as ex:
+                logger.warning('Could not save startup log for {}: {}', deployment.id, ex)
 
     def release(self, lease_id: str) -> ReleaseOutcome:
         """Release a lease and converge (tearing down per reclaim policy)."""

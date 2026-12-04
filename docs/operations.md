@@ -197,6 +197,21 @@ infer-stack logs --engine -f              # follow only model engines
 ```
 
 A detected crash-looping engine can fail acquisition early with its error quoted.
+To keep Docker engine logs from a failed acquisition, point
+`INFER_STACK_STARTUP_LOG_DIR` at a local directory. This also works for
+`run` and `benchmark run`.
+
+```bash
+INFER_STACK_STARTUP_LOG_DIR=./startup-logs infer-stack acquire NAME --yes
+```
+
+If the acquisition fails its readiness wait, infer-stack saves up to 1,000
+available lines from each pending engine before releasing the lease and
+prints the log paths. The files contain raw container output and have mode
+`0600`.
+When the variable is unset, infer-stack performs its usual readiness checks
+with no additional Docker log reads or file writes.
+
 The readiness timeout also bounds waiting for an unavailable server. Reading Docker's own
 signals: `litellm exited with code 137` is a SIGKILL (an OOM kill or a forced
 replacement), whereas LiteLLM returning HTTP 500 with `Cannot connect to host

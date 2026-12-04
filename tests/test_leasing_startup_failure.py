@@ -83,6 +83,40 @@ def test_acquire_releases_the_lease_as_soon_as_the_engine_is_hopeless(tmp_path):
     assert [le.state for le in ledger.status()[0]] == [LeaseState.RELEASED] * 2
 
 
+@pytest.mark.parametrize('capture', [False, True])
+def test_failed_acquire_can_save_docker_logs_before_release(tmp_path, capture):
+    ledger, ctl, docker = make(tmp_path, catalog_obj=WARM_CAT)
+    warm = acquire(ctl, 'one', catalog_obj=WARM_CAT)
+    gid = warm.deployments[0].id
+    crash_loop(ctl, docker, gid)
+    del ctl.backend.deployment_logs  # use the real Compose log reader
+    ctl.release_leases([warm.lease.id])
+    log_dir = tmp_path / 'startup-logs'
+    ctl.startup_log_dir = log_dir if capture else None
+    log_reads = []
+
+    def run(args, **kwargs):
+        if 'logs' not in args:
+            return docker(args, **kwargs)
+        assert any(c['labels'].get(DEPLOYMENT_LABEL) == gid for c in docker.containers.values())
+        log_reads.append(args[args.index('--tail') + 1])
+        if 'stderr_lines' in kwargs:
+            kwargs['stderr_lines']('engine traceback on stderr')
+        return CRASH_LOG
+
+    ctl.backend.run = run
+    out = ctl.acquire('bob', WARM_CAT.resolve_names(['one']), wait=True)
+
+    assert out.released_on_timeout
+    assert log_reads == (['200', '1000'] if capture else ['200'])
+    if capture:
+        log, = log_dir.glob(f'{gid}-*.log')
+        assert log.read_text() == CRASH_LOG + 'engine traceback on stderr\n'
+        assert log.stat().st_mode & 0o777 == 0o600
+    else:
+        assert not log_dir.exists()
+
+
 @pytest.mark.parametrize('state,restarts,exit_code,expected', [
     ('exited', 0, 1, 'exited with code 1'),             # died, no restart policy
     ('restarting', CRASH_LOOP_RESTARTS, 1, 'restarted'),

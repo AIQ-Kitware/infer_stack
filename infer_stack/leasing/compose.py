@@ -1708,7 +1708,9 @@ class ComposeBackend(ConvergeScaffold):
             replicated=residency.replicated,
         )
 
-    def deployment_logs(self, deployment: Deployment, *, tail: int = 400) -> str:
+    def deployment_logs(
+        self, deployment: Deployment, *, tail: int = 400, include_stderr: bool = False,
+    ) -> str:
         """Recent engine logs for a deployment's compose service.
 
         Fail-open to ``''`` — this feeds diagnosis paths (OOM classification,
@@ -1724,9 +1726,14 @@ class ComposeBackend(ConvergeScaffold):
                 name = ollama_service_name(deployment)
             else:
                 return ''
-            return self._compose(
-                ['logs', '--no-color', '--tail', str(tail), name]
-            )
+            args = ['logs', '--no-color', '--tail', str(tail), name]
+            if not include_stderr:
+                return self._compose(args)
+            self._ensure_state_dir()
+            stderr: list[str] = []
+            stdout = self.run([*self.compose_argv(), *args], timeout=10,
+                              stderr_lines=stderr.append)
+            return '\n'.join([stdout.rstrip(), *stderr]).strip()
         except Exception:
             return ''
 

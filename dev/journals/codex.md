@@ -1001,3 +1001,21 @@ The focused discovery, Compose, placement, VRAM and reasoning suites passed
 hardware. Tests demonstrate placement with an artificial full-download floor
 without obtaining weights or starting a model. The serving guide records
 upstream requirements, immutable artifacts and the pending GPU acceptance.
+
+## 2026-12-04 13:43:11 -0500
+
+Codex (GPT-6, exact weights/configuration undetermined). The user wanted
+startup tracebacks available after infer-stack removes a failed Docker
+engine. A recent timeout summary retained shutdown messages while the
+actual traceback was earlier in the container log.
+
+`INFER_STACK_STARTUP_LOG_DIR` enables one bounded read per pending engine
+immediately before cleanup. The controller owns this point because the
+benchmark and command runners both reach it and the container is still
+available. Compose can send engine tracebacks through stderr, so the
+optional read preserves both streams. Successful acquisitions and the
+usual readiness path incur no additional log reads or disk writes.
+
+The fake-Docker startup test verifies the default read count and confirms
+that an opted-in acquisition captures stderr before releasing the lease.
+Run `python -m pytest -q tests/test_leasing_startup_failure.py`.

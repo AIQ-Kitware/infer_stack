@@ -353,7 +353,9 @@ def _open_controller(config, *, interactive: bool = False) -> Controller:
         ledger = Ledger(PostgresStore(private_text(dsn_file)))
     else:
         ledger = Ledger(SqliteStore(ledger_path))
-    return Controller(ledger, _make_backend(config, interactive=interactive))
+    log_dir = os.environ.get('INFER_STACK_STARTUP_LOG_DIR', '').strip()
+    return Controller(ledger, _make_backend(config, interactive=interactive),
+                      startup_log_dir=Path(log_dir).expanduser() if log_dir else None)
 
 
 def _catalog_path(config) -> Path:
