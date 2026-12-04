@@ -1,0 +1,116 @@
+"""Qwen4 registry entries render through the existing catalog/launcher paths."""
+from infer_stack.hardware import simulate_inventory
+from infer_stack.leasing import Catalog, render_compose
+from infer_stack.leasing.compose import vllm_service_dict, vllm_service_name
+from infer_stack.leasing.discovery import profile_choices
+from infer_stack.leasing.models import Deployment, DeploymentState
+from infer_stack.leasing.suggest import suggest_catalog
+from infer_stack.profile_runtime import vllm_args
+
+
+NATIVE = 'qwen4-35b-a3b'
+GGUF = NATIVE + '-unsloth-q4'
+
+
+def test_native_qwen4_preserves_new_tokenizer_parser_and_runtime_settings():
+    fragment = suggest_catalog(simulate_inventory('4x96@12.0'))
+    request = Catalog.from_dict(fragment).resolve_endpoint(NATIVE).to_request()
+    assert request.spec['hf_model_id'] == 'Qwen/Qwen4-35B-A3B'
+    assert request.spec['revision'] == '849378c8db0d4537b7c6731738147378729d8920'
+    assert request.served['reasoning_efforts'] == ['none', 'low', 'high', 'xhigh']
+    assert request.spec['placement']['weight_floor'] is False
+    deployment = Deployment('qwen4-test', request.compat_key, request.engine,
+                            request.sharing, request.capacity, request.spec,
+                            {NATIVE: request.served}, DeploymentState.LIVE, 0, 0)
+    service = vllm_service_dict(deployment)
+    args = vllm_args(service)
+    assert service['image'] == 'vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286'
+    assert service['env']['VLLM_USE_RUST_FRONTEND'] == '1'
+    assert service['shm_size'] == '16g'
+    assert '--trust-remote-code' in args
+    assert '--revision=' + request.spec['revision'] in args
+    assert '--tensor-parallel-size=1' in args
+    assert '--max-model-len=131072' in args
+    assert '--language-model-only' in args
+    assert '--enable-auto-tool-choice' in args
+    assert args[args.index('--tool-call-parser')+1] == 'qwen4'
+    assert args[args.index('--reasoning-parser')+1] == 'qwen4'
+    assert args[args.index('--kv-cache-dtype')+1] == 'nvfp4'
+    assert args[args.index('--attention-config.indexer_kv_dtype')+1] == 'fp8'
+    assert not any('speculative' in arg for arg in args)
+    from infer_stack.leasing.placement import min_vram_per_gpu
+    deployment.spec['placement']['floor_vram_gib'] = 114
+    assert min_vram_per_gpu(deployment) == 90
+
+
+def test_native_qwen4_requires_known_supported_compute_and_roomy_gpu():
+    for hardware in ['1x96', '1x80@9.0', '4x48@12.0', '1x96@8.6', '1x128@12.1']:
+        assert NATIVE not in suggest_catalog(simulate_inventory(hardware))['endpoints']
+    fragment = suggest_catalog(simulate_inventory('192@8.6,96@12.0'))
+    assert fragment['endpoints'][NATIVE]['placement']['gpu_indices'] == [1]
+
+
+def test_gguf_is_opt_in_and_pins_split_weight_url_and_image():
+    inventory = simulate_inventory('1x32@8.6')
+    assert GGUF not in suggest_catalog(inventory)['endpoints']
+    fragment = suggest_catalog(inventory, include=[GGUF])
+    request = Catalog.from_dict(fragment).resolve_endpoint(GGUF).to_request()
+    runtime = request.spec['runtime']
+    assert request.spec['hf_model_id'] == 'unsloth/Qwen4-35B-A3B-GGUF'
+    assert request.spec['placement']['weight_floor'] is False
+    revision = request.spec['revision']
+    assert revision == '85a51187d937d87d799be9a10fa30732ee31432c'
+    assert runtime['image'] == 'ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620'
+    args = runtime['command']
+    url = args[args.index('--model-url')+1]
+    assert '/resolve/' + revision + '/UD-Q4_K_M/' in url
+    assert url.endswith('Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf')
+    assert '--no-mmproj' in args and '--jinja' in args
+    assert runtime['max_model_len'] == 8192
+    assert runtime['env']['LLAMA_CACHE'] == '/models'
+    assert revision in runtime['mounts']['/models']
+    deployment = Deployment('qwen4-gguf-test', request.compat_key, request.engine,
+                            request.sharing, request.capacity, request.spec,
+                            {GGUF: request.served}, DeploymentState.LIVE, 0, 0)
+    rendered = render_compose([deployment], {'qwen4-gguf-test': [2]},
+        images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
+        ports={'ollama': 11434}, state={'hf_cache': '/cache/hf', 'ollama': '/cache/ollama',
+                                      'runtime': '/cache/runtime'})
+    service = rendered.compose['services'][vllm_service_name(deployment)]
+    command = service['command']
+    assert command[command.index('--alias')+1] == GGUF
+    assert command[command.index('--ctx-size')+1] == '8192'
+    assert command[command.index('--port')+1] == '8000'
+    assert service['environment']['LLAMA_CACHE'] == '/models'
+    assert service['volumes'] == [f'/cache/runtime/qwen4-35b-a3b-unsloth/{revision}/cache:/models']
+    assert not any(a.startswith('--revision') or a.startswith('--max-model-len') for a in command)
+    from infer_stack.leasing.placement import min_vram_per_gpu
+    deployment.spec['placement']['floor_vram_gib'] = 35
+    assert min_vram_per_gpu(deployment) == 31.5
+    assert GGUF not in suggest_catalog(simulate_inventory('1x24@8.6'), include=[GGUF])['endpoints']
+
+
+def test_registry_browse_and_backend_scope_retain_both_choices():
+    rows = {r['name']: r for r in profile_choices(simulate_inventory('4x96@12.0'))}
+    assert rows[NATIVE]['hardware_fit'] and rows[NATIVE]['backend_compatible']
+    assert rows[GGUF]['hardware_fit'] and rows[GGUF]['backend_compatible']
+    assert rows[GGUF]['tier'] == 'optional'
+    cluster = {r['name']: r for r in profile_choices(simulate_inventory('4x96@12.0'), kubeai=True)}
+    assert not cluster[NATIVE]['backend_compatible']
+    assert any('image' in warning for warning in cluster[NATIVE]['warnings'])
+    assert not cluster[GGUF]['backend_compatible']
+
+
+def test_weight_floor_passthrough_preserves_defaults_and_variant_overrides():
+    from infer_stack.leasing.suggest import SuggestionModel
+
+    normal = SuggestionModel.from_entry('normal', {'hf_model_id': 'org/normal',
+        'suggestion_tier': 'frontier', 'memory_class_gib': 2})
+    offload = SuggestionModel.from_entry('offload', {'hf_model_id': 'org/offload',
+        'suggestion_tier': 'frontier', 'memory_class_gib': 2, 'weight_floor': False,
+        'endpoint_variants': {'resident': {'weight_floor': True}}})
+    fragment = suggest_catalog(simulate_inventory('1x32@8.6'),
+                               pool={'normal': normal, 'offload': offload})
+    assert 'weight_floor' not in fragment['endpoints']['normal']['placement']
+    assert fragment['endpoints']['offload']['placement']['weight_floor'] is False
+    assert fragment['endpoints']['offload-resident']['placement']['weight_floor'] is True

@@ -115,6 +115,9 @@ class SuggestionModel:
     revision: str | None = None
     # Human-readable evidence/caveats for the default serving profile.
     profile_note: str = ''
+    # Host/offload tables are part of the download, not the GPU allocation.
+    # None preserves the catalog's ordinary cached-weight heuristic.
+    weight_floor: bool | None = None
 
     @classmethod
     def from_entry(cls, name: str, spec: dict[str, Any]) -> SuggestionModel:
@@ -132,6 +135,7 @@ class SuggestionModel:
             hf_model_id=spec['hf_model_id'],
             revision=spec.get('revision'),
             profile_note=str(spec.get('profile_note') or ''),
+            weight_floor=spec.get('weight_floor'),
             served_model_name=spec.get('served_model_name'),
             family=spec.get('family'),
             suggestion_tier=tier,
@@ -644,6 +648,8 @@ def suggest_catalog(
                 endpoint['placement'] = {
                     'min_vram_gib': model.min_vram_gib_per_replica,
                 }
+            if model.weight_floor is not None:
+                endpoint.setdefault('placement', {})['weight_floor'] = model.weight_floor
             if default_host and (model.gpu_name_hints or _profile_needs_pin(
                 model, model.default_hardware, gpus
             )):
@@ -682,6 +688,9 @@ def suggest_catalog(
             if model.reasoning_efforts:
                 variant_endpoint['reasoning_efforts'] = list(model.reasoning_efforts)
             placement: dict[str, Any] = {}
+            weight_floor = variant.get('weight_floor', model.weight_floor)
+            if weight_floor is not None:
+                placement['weight_floor'] = weight_floor
             min_vram = variant.get('min_vram_gib_per_replica')
             if min_vram is None:
                 min_vram = model.min_vram_gib_per_replica

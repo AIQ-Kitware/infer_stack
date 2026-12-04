@@ -968,3 +968,36 @@ rendered Compose services on a simulated four-GPU SM120 host confirmed that the
 merge preserves the existing Inkling vLLM, DeepSeek and Nanbeige launch specs.
 The pinned Nanbeige profile has also completed live generation and tool calls
 on four SM120 GPUs.
+
+## 2026-12-04 11:52:01 -0500
+
+GPT-6 (Codex); exact serving model/configuration unavailable. The user wants
+the official Qwen4-35B-A3B and Unsloth GGUF usable through the existing model
+discovery and acquisition paths. I updated the clean checkout to the current
+development branch and kept this model knowledge in registry data: a pinned
+Qwen4-enabled vLLM image with the new tokenizer and parser pair, and a pinned
+llama.cpp CUDA image using the exact split UD-Q4_K_M download. A revision-pinned
+model URL avoids implying that a catalog revision pins a mutable HF download.
+The inspected second-shard GGUF header confirms its n-gram table tensor.
+
+The main integration issue was memory accounting. These downloads contain a
+large host-resident table, so counting all cached weight bytes as GPU memory
+would make an initially fitting profile fail placement after download. The
+registry now passes through the catalog's existing weight-floor switch, while
+absent settings preserve every older profile's behavior. A variant can opt back
+into the heuristic. Explicit GPU floors still apply. This is a generic registry
+capability, not a model-name exception in placement or the controller.
+
+I chose conservative text-only profiles, fixed 128K/8K contexts and no MTP
+speculation. Native BF16 targets a 96-GiB SM90–SM120 GPU; GGUF remains opt-in
+at 32 GiB or larger. Host memory, first-download disk consumption and actual
+generation are unmeasured here. Both currently need Compose because KubeAI
+does not accept these runtime overrides. The GGUF endpoint does not advertise
+reasoning-effort levels before its API mapping is tested. The native endpoint
+uses the vLLM-documented `none`, rather than the model card's `off` spelling.
+
+The focused discovery, Compose, placement, VRAM and reasoning suites passed
+248 tests. Both exact imports passed offline CLI previews with simulated
+hardware. Tests demonstrate placement with an artificial full-download floor
+without obtaining weights or starting a model. The serving guide records
+upstream requirements, immutable artifacts and the pending GPU acceptance.
