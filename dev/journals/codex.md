@@ -1019,3 +1019,14 @@ usual readiness path incur no additional log reads or disk writes.
 The fake-Docker startup test verifies the default read count and confirms
 that an opted-in acquisition captures stderr before releasing the lease.
 Run `python -m pytest -q tests/test_leasing_startup_failure.py`.
+
+## 2026-12-04 15:18:39 -0500
+
+Codex (GPT-6, exact weights/configuration undetermined). The user supplied
+the console log from a benchmark that completed its requests and failed
+to remove the engine container. Docker reported a zombie PID and suggested
+running an init process inside the container. The renderer already passed
+through `runtime.compose`, so adding `init` to that allowlist covers this
+case without changing existing engines or adding teardown retries. The
+offline render should retain `init: true` on the intended service. Docker
+still has to demonstrate that the init process resolves teardown on the host.

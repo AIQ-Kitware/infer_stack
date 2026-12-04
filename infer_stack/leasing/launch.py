@@ -18,10 +18,10 @@ data, not in Python. The fields, all under ``runtime`` and all optional:
     only mounts (such an image does not use vLLM's caches); on the stock
     command they are added to them.
 ``compose``
-    Compose-only container options for a specialized image. Only ``ipc``,
-    ``cap_add``, and ``ulimits`` are accepted (e.g. host IPC, SYS_PTRACE,
-    memlock/stack limits for a custom MoE runtime). Kubernetes never inherits
-    these Docker-specific settings.
+    Compose-only container options. ``init`` runs Docker's signal-forwarding,
+    process-reaping init. ``ipc``, ``cap_add``, and ``ulimits`` configure host
+    IPC, SYS_PTRACE, and memlock/stack limits. Kubernetes never inherits these
+    Docker-specific settings.
 ``extra_args``
     Extra vLLM flags appended to the stock command (after infer-stack's own,
     so a repeated flag takes the extra value). Not allowed with ``command``.
@@ -199,7 +199,7 @@ def launch_errors(name: str, engine: str, runtime: dict[str, Any]) -> list[str]:
         if not isinstance(compose, dict):
             errors.append(f'{where}: runtime.compose must be a mapping')
         else:
-            unknown = sorted(set(compose) - {'ipc', 'cap_add', 'ulimits'}, key=str)
+            unknown = sorted(set(compose) - {'init', 'ipc', 'cap_add', 'ulimits'}, key=str)
             if unknown:
                 errors.append(f'{where}: unknown runtime.compose fields {unknown}')
             if 'ipc' in compose and compose['ipc'] != 'host':
