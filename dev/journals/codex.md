@@ -1008,3 +1008,77 @@ report zero errors. Pyrefly's broader default preset reports 93 errors.
 Of 229 targeted tests, 228 passed and one TUI refresh test failed at
 teardown. The refresh test passed in isolated reruns before and after
 the change.
+
+## 2026-12-04 11:52:01 -0500
+
+GPT-6 (Codex); exact serving model/configuration unavailable. The user wants
+the official Qwen4-35B-A3B and Unsloth GGUF usable through the existing model
+discovery and acquisition paths. I updated the clean checkout to the current
+development branch and kept this model knowledge in registry data: a pinned
+Qwen4-enabled vLLM image with the new tokenizer and parser pair, and a pinned
+llama.cpp CUDA image using the exact split UD-Q4_K_M download. A revision-pinned
+model URL avoids implying that a catalog revision pins a mutable HF download.
+The inspected second-shard GGUF header confirms its n-gram table tensor.
+
+The main integration issue was memory accounting. These downloads contain a
+large host-resident table, so counting all cached weight bytes as GPU memory
+would make an initially fitting profile fail placement after download. The
+registry now passes through the catalog's existing weight-floor switch, while
+absent settings preserve every older profile's behavior. A variant can opt back
+into the heuristic. Explicit GPU floors still apply. This is a generic registry
+capability, not a model-name exception in placement or the controller.
+
+I chose conservative text-only profiles, fixed 128K/8K contexts and no MTP
+speculation. Native BF16 targets a 96-GiB SM90–SM120 GPU; GGUF remains opt-in
+at 32 GiB or larger. Host memory, first-download disk consumption and actual
+generation are unmeasured here. Both currently need Compose because KubeAI
+does not accept these runtime overrides. The GGUF endpoint does not advertise
+reasoning-effort levels before its API mapping is tested. The native endpoint
+uses the vLLM-documented `none`, rather than the model card's `off` spelling.
+
+The focused discovery, Compose, placement, VRAM and reasoning suites passed
+248 tests. Both exact imports passed offline CLI previews with simulated
+hardware. Tests demonstrate placement with an artificial full-download floor
+without obtaining weights or starting a model. The serving guide records
+upstream requirements, immutable artifacts and the pending GPU acceptance.
+
+## 2026-12-04 19:08:23 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user asked
+whether Qwen4-35B-A3B can run on one RTX 3090. Both official vLLM checkpoints
+exceed 24 GB in GPU weights alone. Hugging Face's file listing reports a
+19.1 GiB main shard for Unsloth UD-IQ4_XS. A short context and a host-mapped
+n-gram table make it a candidate for this card. The 31.5 GiB placement
+floor still applies to the registered UD-Q4_K_M profile. I recorded the
+successful BF16 generation on one RTX PRO 6000 and kept 3090 fit pending
+an actual load and generation test.
+
+## 2026-12-04 20:12:48 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user wants
+to test Qwen4 GGUF on a local 24 GB RTX 3090. Added an opt-in UD-IQ4_XS
+profile at 4K context with one slot. At the pinned llama.cpp revision,
+Qwen4 marks the n-gram tensor for lazy reads, and explicit mmap keeps
+those reads enabled. Automatic fitting can adjust offload to available
+VRAM. Explicit GPU layer counts and tensor overrides would constrain
+that fallback. The registry keeps the existing UD-Q4_K_M floor and
+uses 23.9 GiB total VRAM for the new profile's placement eligibility.
+
+The exact import and rendered Compose command passed with simulated
+Ampere hardware. The existing Qwen4 profile suite passed all five tests.
+Actual GPU memory use and latency remain to be measured on the workstation.
+
+## 2026-12-04 20:35:51 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user wants the
+Qwen4 profiles on dev/0.7.4 for ongoing development. The feature branch
+also carries the native and larger GGUF profiles it builds on. The merge
+keeps both branches' journal entries in timestamp order. The CLI import
+preview on simulated 24 GiB Ampere hardware resolved the pinned IQ4_XS
+command and 4K context. The focused registry, placement, Compose and
+benchmark suites passed 213 tests with four skips.
+
+A user-run benchmark on an RTX 3090 completed all 12 short generation
+trials. The serving guide now records that result and the fresh-prompt
+rates. Exact repeats show much lower latency on this workload. The short
+sweep leaves throughput for long generation and output quality open.
