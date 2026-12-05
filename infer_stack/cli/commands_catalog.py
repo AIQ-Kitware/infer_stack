@@ -22,6 +22,7 @@ import yaml
 from ..leasing import Catalog, CatalogError
 from ..leasing.catalog_edit import (
     SECTIONS,
+    canonicalize_catalog_source,
     dump_catalog_source,
     load_catalog_source,
     merge_catalog_fragment,
@@ -29,6 +30,7 @@ from ..leasing.catalog_edit import (
     slug_alias,
     write_catalog_source,
 )
+from ..leasing.launch import LLAMA_CPP
 from ..paths import config_root
 from .context import _apply_path_overrides
 from .options import (
@@ -144,7 +146,7 @@ def _list(config, section) -> int:
 
 
 def _show(config, section, name) -> int:
-    data = load_catalog_source(_catalog_path(config))
+    data = canonicalize_catalog_source(load_catalog_source(_catalog_path(config)))
     entries = data.get(section) or {}
     # No name -> show every entry in the section (the whole `endpoints:` block),
     # rather than erroring on a `None` lookup.
@@ -505,15 +507,19 @@ class CatalogImportCLI(_CatalogCommon, _SimulateHardwareMixin,
                 print(f'catalog import: {row["note"]}', file=sys.stderr)
             fragment = row['fragment']
 
+        existing = load_catalog_source(path)
         try:
-            updated, added = merge_catalog_fragment(load_catalog_source(path), fragment)
+            updated, added = merge_catalog_fragment(existing, fragment)
         except ValueError as ex:
             raise SystemExit(f'catalog import: {ex}') from ex
         if config.dry_run:
             _save_catalog(path, updated, dry_run=True)
-        elif added:
+        elif updated != existing:
             _save_catalog(path, updated)
-            print(f'imported {name} into {path}: {", ".join(added)}')
+            if added:
+                print(f'imported {name} into {path}: {", ".join(added)}')
+            else:
+                print(f'updated catalog entries in {path}')
         else:
             print(f'catalog profile {name} already present (unchanged)')
         return 0
@@ -558,7 +564,7 @@ class CatalogShowCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         config = cls.cli(argv=argv, data=kwargs)
-        data = load_catalog_source(_catalog_path(config))
+        data = canonicalize_catalog_source(load_catalog_source(_catalog_path(config)))
         if config.name:
             hits = {
                 s: data[s][config.name]
@@ -733,7 +739,7 @@ class EndpointAddCLI(_CatalogCommon):
         None, position=1, type=str,
         help='Endpoint alias (default: {model}-N, auto-incrementing).',
     )
-    engine = kw.Value(None, type=str, choices=['vllm', 'ollama'],
+    engine = kw.Value(None, type=str, choices=['vllm', LLAMA_CPP, 'ollama'],
                       help='How infer-stack runs it (default: vllm).')
     external_api_base = kw.Value(
         None, type=str,
@@ -747,7 +753,7 @@ class EndpointAddCLI(_CatalogCommon):
         None, type=str,
         help="Variable holding the external server's key (its name, not the key).",
     )
-    model = kw.Value(None, type=str, help='Model name (vllm) or tag (ollama).')
+    model = kw.Value(None, type=str, help='Catalog model name or Ollama tag.')
     host = kw.Value(None, type=str, help='Runtime host (ollama).')
     served_name = kw.Value(
         None, type=str, alias=['public-name'],

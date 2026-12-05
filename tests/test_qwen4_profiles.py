@@ -1,7 +1,8 @@
 """Qwen4 registry entries render through the existing catalog/launcher paths."""
 from infer_stack.hardware import simulate_inventory
 from infer_stack.leasing import Catalog, render_compose
-from infer_stack.leasing.compose import vllm_service_dict, vllm_service_name
+from infer_stack.leasing.compose import vllm_service_dict
+from infer_stack.leasing.naming import openai_service_name
 from infer_stack.leasing.discovery import profile_choices
 from infer_stack.leasing.models import Deployment, DeploymentState
 from infer_stack.leasing.suggest import suggest_catalog
@@ -10,11 +11,13 @@ from infer_stack.profile_runtime import vllm_args
 
 NATIVE = 'qwen4-35b-a3b'
 GGUF = NATIVE + '-unsloth-q4'
+IQ4_XS = NATIVE + '-unsloth-iq4-xs'
 
 
 def test_native_qwen4_preserves_new_tokenizer_parser_and_runtime_settings():
     fragment = suggest_catalog(simulate_inventory('4x96@12.0'))
     request = Catalog.from_dict(fragment).resolve_endpoint(NATIVE).to_request()
+    assert request.engine == 'vllm'
     assert request.spec['hf_model_id'] == 'Qwen/Qwen4-35B-A3B'
     assert request.spec['revision'] == '849378c8db0d4537b7c6731738147378729d8920'
     assert request.served['reasoning_efforts'] == ['none', 'low', 'high', 'xhigh']
@@ -56,6 +59,7 @@ def test_gguf_is_opt_in_and_pins_split_weight_url_and_image():
     fragment = suggest_catalog(inventory, include=[GGUF])
     request = Catalog.from_dict(fragment).resolve_endpoint(GGUF).to_request()
     runtime = request.spec['runtime']
+    assert request.engine == 'llama.cpp'
     assert request.spec['hf_model_id'] == 'unsloth/Qwen4-35B-A3B-GGUF'
     assert request.spec['placement']['weight_floor'] is False
     revision = request.spec['revision']
@@ -76,7 +80,8 @@ def test_gguf_is_opt_in_and_pins_split_weight_url_and_image():
         images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
         ports={'ollama': 11434}, state={'hf_cache': '/cache/hf', 'ollama': '/cache/ollama',
                                       'runtime': '/cache/runtime'})
-    service = rendered.compose['services'][vllm_service_name(deployment)]
+    service = rendered.compose['services'][f'llama-cpp-{GGUF}']
+    assert service['labels']['infer-stack.engine'] == 'llama.cpp'
     command = service['command']
     assert command[command.index('--alias')+1] == GGUF
     assert command[command.index('--ctx-size')+1] == '8192'
@@ -114,3 +119,55 @@ def test_weight_floor_passthrough_preserves_defaults_and_variant_overrides():
     assert 'weight_floor' not in fragment['endpoints']['normal']['placement']
     assert fragment['endpoints']['offload']['placement']['weight_floor'] is False
     assert fragment['endpoints']['offload-resident']['placement']['weight_floor'] is True
+
+
+def test_3090_profile_routes_and_reports_the_llama_cpp_engine():
+    from infer_stack.cli.commands_leasing import _route_engine
+    from infer_stack.leasing.gateway import (
+        catalog_routes, deployment_routes, registry_route, remembered_rows,
+    )
+    from infer_stack.leasing.provenance import endpoint_provenance
+
+    fragment = suggest_catalog(simulate_inventory('1x24@8.6'), include=[IQ4_XS])
+    assert fragment['endpoints'][IQ4_XS]['engine'] == 'llama.cpp'
+    catalog = Catalog.from_dict(fragment)
+    endpoint = catalog.resolve_endpoint(IQ4_XS)
+    req = endpoint.to_request()
+    assert req.spec['engine'] == 'llama.cpp'
+    assert endpoint_provenance(endpoint)['payload']['engine'] == 'llama.cpp'
+    deployment = Deployment('grp-123456789', req.compat_key, req.engine,
+                            req.sharing, req.capacity, req.spec,
+                            {IQ4_XS: req.served}, DeploymentState.LIVE, 0, 0)
+    assignments = {deployment.id: [0]}
+    static = next(route for route in catalog_routes(catalog) if route.alias == IQ4_XS)
+    dynamic = deployment_routes([deployment], assignments, dynamic=True)[0]
+    rows = remembered_rows([deployment], assignments, defined=set())
+    remembered = registry_route(IQ4_XS, rows[IQ4_XS])
+
+    assert static.api_base == remembered.api_base == f'http://llama-cpp-{IQ4_XS}:8000/v1'
+    assert dynamic.api_base == f'http://{openai_service_name(deployment, unique=True)}:8000/v1'
+    for route in (static, dynamic, remembered):
+        assert _route_engine(route) == 'llama.cpp'
+        assert route.max_input_tokens == 4096
+
+
+def test_import_upgrades_the_original_3090_catalog_without_changing_launch(tmp_path):
+    import yaml
+
+    from infer_stack.cli.commands_catalog import CatalogImportCLI
+
+    path = tmp_path / 'catalog.yaml'
+    args = [IQ4_XS, '--simulate-hardware', '1x24@8.6', '--backend', 'compose',
+            '--catalog', str(path)]
+    fragment = suggest_catalog(simulate_inventory('1x24@8.6'), include=[IQ4_XS])
+    fragment['endpoints'][IQ4_XS]['engine'] = 'vllm'
+    path.write_text(yaml.safe_dump(fragment))
+    before = Catalog.load(path).resolve_endpoint(IQ4_XS).to_request()
+    assert before.engine == 'llama.cpp'
+
+    assert CatalogImportCLI.main(argv=args) == 0
+    actual = yaml.safe_load(path.read_text())['endpoints'][IQ4_XS]
+    original = fragment['endpoints'][IQ4_XS]
+    assert actual == {**original, 'engine': 'llama.cpp'}
+    after = Catalog.load(path).resolve_endpoint(IQ4_XS).to_request()
+    assert before.compat_key == after.compat_key

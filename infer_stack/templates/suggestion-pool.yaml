@@ -147,6 +147,7 @@ vllm_models:
   # context and runtime overhead are additional and have not been measured on
   # a 3090. Keep it opt-in until an actual GPU acceptance run is available.
   inkling-2-mini-unsloth-q4:
+    engine: llama.cpp
     hf_model_id: unsloth/Inkling-2-Mini-GGUF
     served_model_name: inkling-2-mini-unsloth-q4
     family: inkling2
@@ -268,6 +269,7 @@ vllm_models:
   # The ~23.7 GB main shard leaves provisional runtime headroom on 32 GiB.
   # https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
   qwen4-35b-a3b-unsloth-q4:
+    engine: llama.cpp
     hf_model_id: unsloth/Qwen4-35B-A3B-GGUF
     revision: 85a51187d937d87d799be9a10fa30732ee31432c
     served_model_name: qwen4-35b-a3b-unsloth-q4
@@ -317,6 +319,7 @@ vllm_models:
   # Opt-in 24 GiB profile. llama.cpp fits offload with a fixed context and
   # reads the second shard's n-gram table lazily from the model cache.
   qwen4-35b-a3b-unsloth-iq4-xs:
+    engine: llama.cpp
     hf_model_id: unsloth/Qwen4-35B-A3B-GGUF
     revision: 85a51187d937d87d799be9a10fa30732ee31432c
     served_model_name: qwen4-35b-a3b-unsloth-iq4-xs

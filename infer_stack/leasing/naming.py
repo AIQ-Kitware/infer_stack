@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .launch import VLLM
 from .models import Deployment, served_name
 
 #: The port every engine container serves on inside the Compose network.
@@ -28,6 +29,11 @@ def dns_slug(text: str) -> str:
 
 
 
+def openai_service_name_for(served: str, engine: str) -> str:
+    """The Compose DNS name shared by catalog routes and running servers."""
+    return f'{dns_slug(engine)}-{dns_slug(served)}'
+
+
 def vllm_service_name_for(served: str) -> str:
     """Deterministic compose/DNS service name for a vLLM upstream: ``vllm-<served>``.
 
@@ -40,7 +46,7 @@ def vllm_service_name_for(served: str) -> str:
     the gateway is never recreated (no "blip"); see
     :func:`~infer_stack.leasing.gateway.front_door_routes`.
     """
-    return f'vllm-{dns_slug(served)}'
+    return openai_service_name_for(served, VLLM)
 
 
 def _unique_vllm_service_name(served: str, deployment_id: str) -> str:
@@ -89,9 +95,13 @@ def vllm_service_name(deployment: Deployment, *, unique: bool = False) -> str:
     sidecar; it is for reporting, not for decisions that touch a GPU.)
     """
     served = served_name(deployment)
-    if unique:
-        return _unique_vllm_service_name(served, deployment.id)
-    return vllm_service_name_for(served)
+    return (_unique_vllm_service_name(served, deployment.id) if unique
+            else vllm_service_name_for(served))
+
+
+def openai_service_name(deployment: Deployment, *, unique: bool = False) -> str:
+    name = openai_service_name_for(served_name(deployment), deployment.engine)
+    return f'{name}-{deployment_tail(deployment.id)}' if unique else name
 
 
 def ollama_service_name_for(host: str) -> str:

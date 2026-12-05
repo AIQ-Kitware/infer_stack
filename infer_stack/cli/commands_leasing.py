@@ -2888,16 +2888,20 @@ def _live_endpoints(controller) -> set[str]:
 
 
 def _route_engine(route) -> str:
-    """The ``engine`` column ``routes list --json`` has always had: ``vllm``
-    or ``ollama`` for an engine this project runs, ``upstream`` for a
-    server it does not (a KubeAI cluster), ``external`` for an external
-    endpoint."""
-    from ..leasing.naming import VLLM_CONTAINER_PORT, vllm_service_name_for
+    """The serving engine of a managed route, or the kind of remote target."""
+    from urllib.parse import urlsplit
+
+    from ..leasing.launch import LLAMA_CPP
+    from ..leasing.naming import VLLM_CONTAINER_PORT, openai_service_name_for, vllm_service_name_for
 
     if route.kind == 'ollama':
         return 'ollama'
     if route.origin in ('external', 'upstream'):
         return route.origin
+    llama_host = openai_service_name_for(route.model, LLAMA_CPP)
+    host = urlsplit(route.api_base).hostname or ''
+    if host == llama_host or (route.origin == 'deployment' and host.startswith(f'{llama_host}-')):
+        return LLAMA_CPP
     ours = f'http://{vllm_service_name_for(route.model)}:{VLLM_CONTAINER_PORT}/v1'
     return 'vllm' if route.api_base == ours or route.origin == 'deployment' else 'upstream'
 

@@ -242,12 +242,13 @@ def coverage(keys, rows, identities, acquisitions):
         times = [r['acquire_seconds'] for r in acquired if number(r.get('acquire_seconds'))]
         limits = sorted({r['configured_context'] for r in acquired if number(r.get('configured_context'))})
         name = marker(i, endpoint_label(key, keys, identities), key)
-        body.append([name, esc(', '.join(context(x) for x in limits) or '—'),
+        engine = next((r['engine'] for r in subset if r.get('engine')), '—')
+        body.append([name, esc(engine), esc(', '.join(context(x) for x in limits) or '—'),
                      esc(context(max(measured)) if measured else '—'),
                      esc(f"{sum(r['ok'] for r in subset)}/{sum(r['total'] for r in subset)}"),
                      esc(seconds(statistics.median(times)) if times else '—'),
                      esc(fmt(max(peak) / 1024, 2) if peak else '—')])
-    return table(('Configuration', 'Configured window', 'Largest successful target', 'Successful / recorded trials', 'Ready time (s)', 'Peak GPU (GiB)'), body, klass='scorecard')
+    return table(('Configuration', 'Engine', 'Configured window', 'Largest successful target', 'Successful / recorded trials', 'Ready time (s)', 'Peak GPU (GiB)'), body, klass='scorecard')
 
 
 def scorecard(keys, rows, identities, target):

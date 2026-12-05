@@ -100,8 +100,11 @@ The image is llama.cpp v1.1.1, source revision
 The command uses the embedded Jinja chat template, one slot, an 8K context,
 GPU layers, no image projector and the publisher's thinking sampling settings.
 No reasoning-effort capability is advertised until llama.cpp's effort mapping
-has been checked with actual requests. This is a llama.cpp server routed through
-the existing custom-launcher interface, not a native vLLM GGUF load.
+has been checked with actual requests. The GGUF profiles declare
+`engine: llama.cpp` and run through Compose. Catalogs using the older
+`engine: vllm` spelling with the official llama.cpp image resolve as
+llama.cpp. Re-importing an original profile saves the current spelling.
+Release any lease from the older launcher before reacquiring.
 
 ### Test UD-IQ4_XS on a 24 GB GPU
 

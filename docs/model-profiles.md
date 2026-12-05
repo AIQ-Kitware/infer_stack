@@ -112,10 +112,9 @@ list. Use the browser for the current registry.
   A TP2/32K experimental configuration is also available. Neither targets a
   3090; both can be imported and edited from the registry on other hardware.
 
-- **[Qwen4-35B-A3B](qwen4.md):** the official BF16 checkpoint through native
-  vLLM and Unsloth UD-Q4_K_M through llama.cpp. Both are text-only starting
-  configurations with pinned artifacts and host-resident n-gram tables; GPU
-  acceptance is pending.
+- **[Qwen4-35B-A3B](qwen4.md):** native vLLM for official BF16 and llama.cpp
+  for Unsloth UD-Q4_K_M and UD-IQ4_XS GGUF. The UD-IQ4_XS profile completed
+  a short benchmark on an RTX 3090.
 
 ## Preparing runtime images and gated weights
 

@@ -67,6 +67,7 @@ def summarize(records):
                 except (KeyError, ValueError, TypeError):
                     pass
         result.append({'configuration': digest, 'endpoint': ident['endpoint'], 'host': ident['host'].get('hostname'),
+                       'engine': ((ident.get('provenance') or {}).get('payload') or {}).get('engine'),
                        'gpu': gpu, 'target': target, 'phase': phase, 'ok': len(ok), 'total': len(rows),
                        'prompt_tokens': _median(ok, 'prompt_tokens'), 'completion_tokens': _median(ok, 'completion_tokens'),
                        'ttft_s': _median(ok, 'ttft_seconds'), 'stream_tps': _median(ok, 'stream_tps_estimate'),
@@ -83,7 +84,7 @@ def _fmt(value):
     return f'{value:.3g}' if isinstance(value, float) else str(value)
 
 
-COLUMNS = ('endpoint', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens',
+COLUMNS = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens',
            'completion_tokens', 'ttft_s', 'stream_tps', 'e2e_tps', 'prompt_per_ttft', 'cached_tokens',
            'peak_gpu_mib', 'observed_links', 'reason')
 NOTES = ('Medians across matching observations. Target context is approximate; actual tokens are API-reported. '
@@ -137,7 +138,7 @@ def write_report(records, directory, *, state=None, run_id=None):
     heading = f'Run {run_id}: {state}' if run_id and state else (state or 'Ledger snapshot')
     md = ['# Infer-stack benchmark report', '', heading, '', progress, '', NOTES, '',
           f'{len(records)} records; {len(ready)} endpoint acquisitions ready; {len(issues)} endpoint/release issues.', '']
-    compact = ('endpoint', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens', 'completion_tokens', 'ttft_s', 'stream_tps', 'e2e_tps')
+    compact = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens', 'completion_tokens', 'ttft_s', 'stream_tps', 'e2e_tps')
     def md_cell(x):
         return _fmt(x).replace('|', '\\|').replace('\n', ' ')
     md.extend(['| ' + ' | '.join(compact) + ' |', '| ' + ' | '.join(['---'] * len(compact)) + ' |'])

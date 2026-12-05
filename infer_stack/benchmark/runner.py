@@ -68,7 +68,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
     A normal release may retain a keep-warm model, so atomically evict only
     deployments newly idled by this lease. Never release or evict another lease.
     """
-    from ..leasing.launch import effective_max_model_len
+    from ..leasing.launch import OPENAI_SERVER_ENGINES, effective_max_model_len
 
     record = partial(emit, path, on_record=on_record)
     settings = {'workload': workload.WORKLOAD, 'generation_tokens': generation_tokens,
@@ -140,7 +140,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
             slope, overhead = 25, 64
             calibration = 'heuristic-no-usage'
         max_context = min(effective_max_model_len(dep.spec.get('runtime')),
-                          effective_max_model_len(endpoint_request.spec.get('runtime'))) if dep.engine == 'vllm' else None
+                          effective_max_model_len(endpoint_request.spec.get('runtime'))) if dep.engine in OPENAI_SERVER_ENGINES else None
         record(base, kind='endpoint', status='ready', calibration=calibration,
              calibration_counts=counts, configured_context=max_context)
         for target in contexts:

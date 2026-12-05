@@ -118,6 +118,7 @@ class SuggestionModel:
     # Host/offload tables are part of the download, not the GPU allocation.
     # None preserves the catalog's ordinary cached-weight heuristic.
     weight_floor: bool | None = None
+    engine: str = 'vllm'
 
     @classmethod
     def from_entry(cls, name: str, spec: dict[str, Any]) -> SuggestionModel:
@@ -136,6 +137,7 @@ class SuggestionModel:
             revision=spec.get('revision'),
             profile_note=str(spec.get('profile_note') or ''),
             weight_floor=spec.get('weight_floor'),
+            engine=spec.get('engine', 'vllm'),
             served_model_name=spec.get('served_model_name'),
             family=spec.get('family'),
             suggestion_tier=tier,
@@ -639,7 +641,7 @@ def suggest_catalog(
 
         default_host = _default_host_gpus(model, gpus)
         if default_host or include_unfitting:
-            endpoint: dict[str, Any] = {'engine': 'vllm', 'model': model.name}
+            endpoint: dict[str, Any] = {'engine': model.engine, 'model': model.name}
             if model.protocol != 'chat':
                 endpoint['protocol'] = model.protocol
             if model.reasoning_efforts:
@@ -680,7 +682,7 @@ def suggest_catalog(
 
         for variant_name, variant, variant_host in matching_variants:
             variant_endpoint: dict[str, Any] = {
-                'engine': 'vllm',
+                'engine': variant.get('engine', model.engine),
                 'model': model.name,
             }
             if model.protocol != 'chat':

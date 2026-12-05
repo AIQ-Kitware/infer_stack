@@ -22,6 +22,8 @@ def test_dashboard_comparisons(tmp_path):
                         cached_prompt_tokens=0, ttft_seconds=2, e2e_completion_tps=30),
             observation(5, endpoint='model B', gpu='GPU-B', prompt_tokens=1024, stream_tps_estimate=110),
             observation(6, endpoint='model B', target=32768, status='failed')]
+    for row in rows[:2]:
+        row['provenance'] = {'payload': {'engine': 'llama.cpp'}}
     ready = {**rows[0], 'kind': 'endpoint', 'status': 'ready', 'acquire_seconds': 21,
              'configured_context': 8192}
     summary, ids = report.summarize(rows)
@@ -29,6 +31,8 @@ def test_dashboard_comparisons(tmp_path):
     assert len(groups) == 2
     assert sorted(len(g[0]) for g in groups) == [1, 2]
     result = report.write_report([*rows, ready], tmp_path).read_text()
+    assert '<td>llama.cpp</td>' in result
+    assert '| <model A> | llama.cpp |' in (tmp_path / 'report.md').read_text()
     assert 'Extended-prefix end-to-end throughput' in result
     assert 'Unsuccessful or skipped trial groups (2)' in result
     assert '6 trial observations: 4 successful, 1 failed, 1 skipped.' in result

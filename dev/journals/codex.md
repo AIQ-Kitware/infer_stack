@@ -1082,3 +1082,26 @@ A user-run benchmark on an RTX 3090 completed all 12 short generation
 trials. The serving guide now records that result and the fresh-prompt
 rates. Exact repeats show much lower latency on this workload. The short
 sweep leaves throughput for long generation and output quality open.
+
+## 2026-12-04 21:00:28 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user wants
+endpoint configuration and benchmark reports to name the engine that
+actually runs the model. The existing llama.cpp profiles used the
+vLLM engine key to enter Compose's custom-launcher path. Giving
+llama.cpp its own engine value keeps the selected model artifact, engine
+and deployment backend distinct while sharing the local OpenAI-compatible
+server and routing code.
+
+Older catalogs with the official llama.cpp image and a custom command
+resolve to the explicit engine. Saving or re-importing those entries
+writes the new spelling. Old deployment records keep their existing
+service names so they can be released normally. Native vLLM keeps its
+existing identity. KubeAI continues to serve native vLLM profiles.
+
+The simulated 24 GiB import, catalog migration, static and dynamic
+routing, Compose rendering and benchmark report tests passed. A full
+suite run passed 1,386 tests with 22 skips and one terminal-color
+assertion failure. The assertion passed in the focused rerun with
+TERM=xterm-256color and NO_COLOR unset, which passed 108 tests with five
+skips. GPU serving was outside this offline verification.

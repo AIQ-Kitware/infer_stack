@@ -143,7 +143,7 @@ def profile_choices(inventory: dict[str, Any], *, reserve_display_gpu=False,
                             f'({", ".join(unsupported)}). Import is allowed; use Compose '
                             'or a supported cluster configuration to acquire.')
         rows.append({
-            'name': name, 'source': model.hf_model_id,
+            'name': name, 'source': model.hf_model_id, 'engine': ep['engine'],
             'tier': model.suggestion_tier if variant.get('suggest_by_default', True) else 'optional',
             'modalities': ', '.join(model.modalities),
             'context': rt.get('max_model_len'),

@@ -1,7 +1,7 @@
-"""Generic launch fields for a vLLM endpoint's container.
+"""Launch fields for a managed OpenAI-compatible server.
 
-A model whose image wraps vLLM in its own launcher is described in catalog
-data, not in Python. The fields, all under ``runtime`` and all optional:
+An image with its own launcher is configured through ``runtime``.
+For llama.cpp, supply the image and command explicitly.
 
 ``command``
     The container command, replacing the stock ``MODEL --host --port <vLLM
@@ -32,8 +32,8 @@ are values infer-stack itself relies on -- capacity, routing, the port it
 probes -- so a launcher that takes them through its own variables stays in
 step when the endpoint is edited. Other braces are left alone.
 
-All four are deployment identity: two endpoints that launch differently
-never share a process.
+Launch fields contribute to deployment identity so each distinct command
+runs with its own configuration.
 """
 
 from __future__ import annotations
@@ -42,6 +42,20 @@ import copy
 import re
 from pathlib import PurePosixPath
 from typing import Any
+
+VLLM = 'vllm'
+LLAMA_CPP = 'llama.cpp'
+OPENAI_SERVER_ENGINES = (VLLM, LLAMA_CPP)
+
+
+def catalog_engine(engine: str, runtime: dict[str, Any]) -> str:
+    """Recognize the official llama.cpp image in older custom-launch catalogs."""
+    image = str(runtime.get('image') or '')
+    repository = image.partition('@')[0].partition(':')[0]
+    if engine == VLLM and runtime.get('command') and repository == 'ghcr.io/ggml-org/llama.cpp':
+        return LLAMA_CPP
+    return engine
+
 
 #: The fields this module owns, in the order they are documented.
 LAUNCH_FIELDS = ('command', 'env', 'mounts', 'extra_args', 'compose')
@@ -157,10 +171,12 @@ def launch_errors(name: str, engine: str, runtime: dict[str, Any]) -> list[str]:
             f"{where}: unknown runtime.serve_recipe {runtime['serve_recipe']!r}; "
             'describe the launch with runtime.command / env / mounts instead')
     present = [k for k in LAUNCH_FIELDS if runtime.get(k)]
-    if present and engine != 'vllm':
-        return errors + [f"{where}: runtime.{present[0]} is only supported on vllm "
-                         f"endpoints (engine is '{engine}')"]
+    if present and engine not in OPENAI_SERVER_ENGINES:
+        return errors + [f"{where}: runtime.{present[0]} requires a managed OpenAI-compatible "
+                         f"engine (engine is '{engine}')"]
     command = runtime.get('command')
+    if engine == LLAMA_CPP and (not runtime.get('image') or not command):
+        errors.append(f'{where}: llama.cpp requires runtime.image and runtime.command')
     if command is not None and (not isinstance(command, list) or not command
                                 or not all(isinstance(c, (str, int, float)) for c in command)):
         errors.append(f'{where}: runtime.command must be a non-empty list of strings')

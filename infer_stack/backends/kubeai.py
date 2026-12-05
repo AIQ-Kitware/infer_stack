@@ -394,9 +394,7 @@ def render_models(
             out.unrenderable.add(deployment.id)
             out.errors.append(
                 f'{deployment.id}: engine {deployment.engine!r} is not '
-                'supported by the kubeai backend yet (KubeAI serves models, '
-                'not daemons — the catalog\'s host-centric ollama endpoints '
-                'do not map onto it). Use --backend compose for ollama.'
+                'supported by the kubeai backend. Use --backend compose for this engine.'
             )
             continue
         from ..leasing.launch import translate_legacy

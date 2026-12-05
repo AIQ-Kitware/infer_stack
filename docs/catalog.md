@@ -13,7 +13,7 @@ sections:
 
 * `models`: weight sources (`hf://org/name`, with optional `revision`,
   `quantization`, `dtype`);
-* `endpoints`: served API names. Each picks an `engine` (`vllm` or `ollama`),
+* `endpoints`: served API names. Each picks an `engine` (`vllm`, `llama.cpp`, or `ollama`),
   a `model` (a `models` key, or an Ollama tag), and optionally `runtime`
   (vLLM settings), `protocol`, `placement`, `sharing` and `reclaim`;
 * `runtime_hosts`: Ollama daemons, each with its GPUs and daemon settings;
@@ -128,8 +128,10 @@ sends chat requests, which a base model cannot answer.
 
 Some images use their own launcher (including native engines without vLLM)
 and are configured through environment variables rather than `vllm serve` flags.
-Compose supports these OpenAI-compatible launchers under `engine: vllm` via
-the endpoint's `runtime`:
+Compose supports OpenAI-compatible launchers through the endpoint’s
+`runtime`. Use `engine: llama.cpp` for a llama.cpp server, with its
+`runtime.image` and `runtime.command`. Use `engine: vllm` for a vLLM
+server, including wrappers such as this launcher:
 
 ```yaml
 runtime:

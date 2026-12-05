@@ -65,12 +65,16 @@ from .gateway import (
     remembered_rows,
     render_front_door,
 )
-from .launch import VLLM_DEFAULTS, effective_max_model_len, env_string, fill, translate_legacy
+from .launch import (
+    OPENAI_SERVER_ENGINES, VLLM_DEFAULTS, effective_max_model_len,
+    env_string, fill, translate_legacy,
+)
 from .models import Deployment, is_reservation, served_name
 from .naming import (  # noqa: F401  (public names re-exported for callers)
     OLLAMA_CONTAINER_PORT,
     VLLM_CONTAINER_PORT,
     _unique_vllm_service_name,
+    openai_service_name,
     dns_slug,
     ollama_service_name,
     ollama_service_name_for,
@@ -145,7 +149,7 @@ def profile_images(profile: dict[str, Any]) -> list[str]:
             req = union.resolve_endpoint(name).to_request()
         except Exception:  # noqa: BLE001 - an unresolvable endpoint serves nothing
             continue
-        if req.engine == 'vllm':      # same sources the render uses
+        if req.engine in OPENAI_SERVER_ENGINES:      # same sources the render uses
             wanted.add((req.spec.get('runtime') or {}).get('image') or images['vllm'])
         elif req.engine == 'ollama':
             wanted.add(req.spec.get('image') or images['ollama'])
@@ -333,7 +337,7 @@ def vllm_service_dict(deployment: Deployment) -> dict[str, Any]:
             runtime.get('pipeline_parallel_size', 1) or 1
         ),
         'data_parallel_size': int(runtime.get('data_parallel_size', 1) or 1),
-        # Model-level knobs (compat-key members; see catalog._resolve_vllm).
+        # Model-level knobs (compat-key members; see catalog._resolve_openai_server).
         'revision': deployment.spec.get('revision'),
         'quantization': deployment.spec.get('quantization'),
         'dtype': deployment.spec.get('dtype'),
@@ -492,7 +496,7 @@ def _vllm_service(
             f'{state["cuda_cache"]}:/root/.nv',
         ],
         'restart': 'unless-stopped',
-        'labels': {DEPLOYMENT_LABEL: deployment.id, ENGINE_LABEL: 'vllm'},
+        'labels': {DEPLOYMENT_LABEL: deployment.id, ENGINE_LABEL: deployment.engine},
         'healthcheck': {
             'test': ['CMD', 'curl', '-f', 'http://localhost:8000/health'],
             'interval': '30s',
@@ -644,10 +648,10 @@ def render_compose(
         if deployment.id not in assignments:
             continue
         gpus = assignments[deployment.id]
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             # Unique-per-deployment names in dynamic-routing mode so same-model
             # --dedicated deployments don't collapse onto one container/GPU.
-            name = vllm_service_name(deployment, unique=dynamic_routing)
+            name = openai_service_name(deployment, unique=dynamic_routing)
         elif deployment.engine == 'ollama':
             name = ollama_service_name(deployment)
         else:
@@ -677,7 +681,7 @@ def render_compose(
         # that killed readiness mid-request). Omitting it makes each upstream's
         # rendered service depend only on the deployment itself -> no churn, the
         # same no-blip property the static gateway config already has.
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             port = None if litellm else VLLM_HOST_PORT_BASE + vllm_i
             vllm_i += 0 if litellm else 1
             services[name] = _vllm_service(deployment, gpus, port, images, state)
@@ -1648,7 +1652,7 @@ class ComposeBackend(ConvergeScaffold):
         from .vram import measurement_key_for_spec, weight_floor_gib
 
         for deployment in desired:
-            if deployment.engine != 'vllm':
+            if deployment.engine not in OPENAI_SERVER_ENGINES:
                 continue
             try:
                 spec = deployment.spec
@@ -1716,8 +1720,8 @@ class ComposeBackend(ConvergeScaffold):
         container is already gone.
         """
         try:
-            if deployment.engine == 'vllm':
-                name = vllm_service_name(
+            if deployment.engine in OPENAI_SERVER_ENGINES:
+                name = openai_service_name(
                     deployment, unique=self.dynamic_routing
                 )
             elif deployment.engine == 'ollama':
@@ -2604,13 +2608,13 @@ class ComposeBackend(ConvergeScaffold):
             )
             return Readiness(ok, reason)
         # No gateway: probe the engine's own published API. Ollama loads on first
-        # request, so the pull above is the readiness we can confirm for it; a
-        # vLLM upstream we probe directly with a real generation.
+        # request, so the pull above is the readiness we can confirm for it; an
+        # OpenAI-compatible upstream we probe directly with a real generation.
         if deployment.engine == 'ollama':
             return Readiness(True, 'ollama tag pulled')
         base = self._published_v1_url(deployment)
         if base is None:
-            return Readiness(False, 'vLLM upstream has no published port yet')
+            return Readiness(False, f'{deployment.engine} upstream has no published port yet')
         ok, reason = openai_ready(
             base_url=base,
             model=served.get('served_model_name') or endpoint,

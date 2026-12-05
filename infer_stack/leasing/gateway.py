@@ -25,15 +25,15 @@ from ..config import DEFAULT_PORTS
 from ..env_utils import ensure_secret, parse_env_file, write_env_file
 from .backend import ConnectionInfo, ConvergeScaffold
 from .endpoints import ExternalTarget
-from .launch import effective_max_model_len
+from .launch import OPENAI_SERVER_ENGINES, effective_max_model_len
 from .models import Deployment, served_name
 from .naming import (
     OLLAMA_CONTAINER_PORT,
     VLLM_CONTAINER_PORT,
     ollama_service_name,
     ollama_service_name_for,
-    vllm_service_name,
-    vllm_service_name_for,
+    openai_service_name,
+    openai_service_name_for,
 )
 from .residency import ENGINE_LABEL
 from .profile import ProfileMismatch
@@ -82,13 +82,14 @@ ROUTE_RECONCILE_STEADY_S = 20.0
 def compose_catalog_route(alias: str, request: Any) -> GatewayRoute | None:
     """Where a Compose front door sends a managed catalog endpoint: the
     engine service its served name determines (the same one every
-    deployment of it gets without ``--dedicated``). A vLLM route advertises
+    deployment of it gets without ``--dedicated``). An OpenAI-compatible route advertises
     the endpoint's effective ``max_model_len`` contract, so clients read the
     managed context window from the gateway rather than guessing."""
-    if request.engine == 'vllm':
+    if request.engine in OPENAI_SERVER_ENGINES:
         served = request.served.get('served_model_name') or alias
+        service = openai_service_name_for(served, request.engine)
         return GatewayRoute(alias, 'openai', served,
-                            f'http://{vllm_service_name_for(served)}:{VLLM_CONTAINER_PORT}/v1',
+                            f'http://{service}:{VLLM_CONTAINER_PORT}/v1',
                             max_input_tokens=effective_max_model_len(request.spec.get('runtime')),
                             reasoning_efforts=tuple(request.served.get('reasoning_efforts') or ()))
     if request.engine == 'ollama':
@@ -120,7 +121,7 @@ def deployment_route_max_input_tokens(
     if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
         try:
             request = catalog.resolve_endpoint(endpoint).to_request()
-            if request.engine == 'vllm':
+            if request.engine in OPENAI_SERVER_ENGINES:
                 return effective_max_model_len(request.spec.get('runtime'))
         except Exception:  # noqa: BLE001 - route rendering must survive a bad catalog row
             pass
@@ -173,17 +174,15 @@ def deployment_routes(
     does and live-vs-released never moves the rendered bytes. ``dynamic``: to
     the deployment's **own** service, with a managed id per (deployment,
     alias) (:func:`_route_id`), so same-model ``--dedicated`` deployments
-    share the alias and LiteLLM balances across them. Only ``vllm`` and
-    ``ollama`` render a service, so only they route.
+    share the alias and LiteLLM balances across them. Deployments that render a service can be routed.
     """
     routes: list[GatewayRoute] = []
     for deployment in sorted(deployments, key=lambda g: (g.created_at, g.id)):
         if deployment.id not in assignments:
             continue
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             served = served_name(deployment)
-            service = (vllm_service_name(deployment, unique=True) if dynamic
-                       else vllm_service_name_for(served))
+            service = openai_service_name(deployment, unique=dynamic)
             api_base = f'http://{service}:{VLLM_CONTAINER_PORT}/v1'
             for endpoint in sorted(deployment.served):
                 context = deployment_route_max_input_tokens(
@@ -285,7 +284,7 @@ def remembered_rows(
     route of a Model another backend runs, that ``defined`` (the published
     catalog aliases) does not cover.
 
-    A vLLM row carries ``served`` (the host is re-derived from it) and the
+    An OpenAI-compatible engine row carries ``served`` (the host is re-derived from it) and the
     effective ``max_input_tokens`` its server ran with; an Ollama row the tag
     and ``host``; an upstream row its ``api_base`` (and the window when
     known): each renders back (:func:`registry_route`) to the route the
@@ -295,14 +294,14 @@ def remembered_rows(
     for deployment in deployments:
         if deployment.id not in assignments:
             continue
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             served = served_name(deployment)
             for endpoint in sorted(deployment.served):
                 # The per-alias contract travels with the row: a row outlives
                 # its deployment, and a smaller alias may have been coalesced
                 # onto a larger shared-compatible process.
                 context = deployment_route_max_input_tokens(deployment, endpoint)
-                rows[endpoint] = {'engine': 'vllm', 'served': served,
+                rows[endpoint] = {'engine': deployment.engine, 'served': served,
                                   'max_input_tokens': context}
                 levels = (deployment.served.get(endpoint) or {}).get('reasoning_efforts')
                 if levels:
@@ -342,11 +341,11 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
     if not isinstance(row, dict):
         return None
     engine = row.get('engine')
-    if engine == 'vllm':
+    if engine in OPENAI_SERVER_ENGINES:
         served = row.get('served') or name
         return GatewayRoute(
             name, 'openai', served,
-            f'http://{vllm_service_name_for(served)}:{VLLM_CONTAINER_PORT}/v1',
+            f'http://{openai_service_name_for(served, engine)}:{VLLM_CONTAINER_PORT}/v1',
             origin='registry',
             max_input_tokens=_remembered_context(row),
             reasoning_efforts=tuple(row.get('reasoning_efforts') or ()))

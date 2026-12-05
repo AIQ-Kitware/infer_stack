@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from .endpoints import ExternalTarget
-from .launch import VLLM_DEFAULTS
+from .launch import OPENAI_SERVER_ENGINES, VLLM_DEFAULTS
 
 SCHEMA = 'infer-stack-serving-provenance/1'
 
@@ -36,7 +36,7 @@ def managed_provenance(engine: str, spec: dict[str, Any], served: dict[str, Any]
     aliases, ports and credentials used by the gateway are not model identity.
     """
     runtime: dict[str, Any] = {
-        **(VLLM_DEFAULTS if engine == 'vllm' else {}),
+        **(VLLM_DEFAULTS if engine in OPENAI_SERVER_ENGINES else {}),
         **spec.get('runtime', {}),
     }
     revision = spec.get('revision')
