@@ -74,9 +74,8 @@ Qwen4 and HyperQwen reported over 221,000 cached tokens on those follow-ups.
 Inkling reported zero and showed similar first-output times across all three
 phases. Sampled peak device memory across the sweep was 22.7–23.0 GiB.
 
-The base Qwen4 endpoint booted with a saved 4K context and skipped all eight
-planned fresh trials before sending those prompts. The 128K F16 profile,
-HyperQwen Long, and task quality remain unmeasured in this comparison.
+The base Qwen4 endpoint booted with a saved 4K context and skipped its eight
+trials. The follow-up sweep below measured it with the configured 128K window.
 
 Repeat the sweep with the three imported endpoint aliases and the selected GPU.
 
@@ -88,6 +87,29 @@ infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-256k \
     --contexts 8192,32768,114688,221184 --generation_tokens 256 --repeats 2 \
     --timeout 7200 --request_timeout 3600
 ```
+
+### Generation rate after first output
+
+A follow-up sweep on the same GPU tested Qwen4 with a 128K F16 KV cache and
+HyperQwen Long with MTP and a 150,000-token window. Both completed all 18
+requests with the same output budget and number of repetitions. The table
+combines the two sweeps. Each cell shows median stream tokens/s for a fresh
+prompt and an appended follow-up, in that order.
+
+| Target | Qwen4 128K F16 | Qwen4 256K Q8 | Inkling Maya Long | HyperQwen Long | HyperQwen Huge |
+|---|---:|---:|---:|---:|---:|
+| 8K | 34.0 / 44.9 | 28.5 / 36.3 | 119.2 / 135.7 | 60.2 / 61.6 | 100.6 / 108.5 |
+| 32K | 47.4 / 39.1 | 44.4 / 47.3 | 133.7 / 120.0 | 65.7 / 66.6 | 63.2 / 67.2 |
+| 112K | 41.2 / 49.2 | 25.3 / 32.0 | 95.1 / 93.8 | 62.9 / 59.8 | 30.4 / 31.5 |
+| 216K | — | 25.7 / 28.6 | 78.9 / 83.0 | — | 20.8 / 17.0 |
+
+At 112K, HyperQwen Long generated about twice as fast as Huge after first
+output. Its fresh time to first output was 144.6 seconds versus 132.7 for Huge.
+Inkling Maya had the highest stream rates at every target in these sweeps.
+Near 216K, Qwen4 256K started an appended response in 0.84 seconds, compared
+with 150.9 seconds for Inkling Maya. The stream rates use 256-token samples.
+Use a representative output budget, such as `--generation_tokens 4096`, to
+measure throughput over longer generations.
 
 ## Portable records and reports
 
@@ -140,10 +162,10 @@ infer-stack benchmark report --run-id RUN_ID --output ./single-run
 The HTML opens with a comparison dashboard rather than the full trial table.
 Comparison groups share observed host, physical GPU identity and topology,
 workload settings, and infer-stack version; configurations within a group remain
-separate by serving provenance and image. It shows coverage and readiness,
-the largest two recorded target contexts, and metric-specific observed leaders
-at the largest target. Curves cover fresh stream rate and TTFT, extended-prefix
-end-to-end rate and TTFT, exact-prefix TTFT, and reported cached-token share.
+separate by serving provenance and image. It shows coverage and readiness, scorecards by prompt size, and metric-specific
+leaders at the largest target. Generation charts show fresh and appended stream
+rates. Request views show total elapsed time, TTFT, end-to-end throughput, and
+reported prefix reuse. Earlier observations without elapsed time show a gap.
 Context axes are categorical (target buckets); latency axes are logarithmic.
 Hover over points or scorecard cells for actual token counts. Missing or failed
 trials are gaps, not zeros, and the coverage table reports the largest successful

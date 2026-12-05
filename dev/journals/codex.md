@@ -1188,3 +1188,21 @@ not recover its prefill time. HyperQwen reused most of the appended
 prefix, while fresh prefill took substantially longer at the largest
 target. The guide retains the per-phase medians so these serving
 measurements can inform interactive use without inferring task quality.
+
+## 2026-12-05 11:41:46 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied
+the same-GPU follow-up with the Qwen4 128K F16 and HyperQwen Long profiles.
+Both completed 18 requests. At the 112K prompt target, HyperQwen Long
+streamed about twice as fast as Huge, with similar fresh latency to
+first output. The guide records generation rates across both sweeps.
+All requests used 256 output tokens, so extended generation remains
+a separate measurement.
+
+The dashboard now shows stream rate for both fresh and appended prompts
+and displays median total request time from existing ledger observations.
+Shorter targets have their own expandable scorecards. This lets a reader
+compare lengthy generation, waiting for the first output, and reuse of a
+conversation prefix using the same observations. No collection or ledger
+format changes were needed. The benchmark suite passed 14 tests, and
+both captured summaries rendered together with the revised dashboard.

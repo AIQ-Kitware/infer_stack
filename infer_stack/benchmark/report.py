@@ -70,7 +70,8 @@ def summarize(records):
                        'engine': ((ident.get('provenance') or {}).get('payload') or {}).get('engine'),
                        'gpu': gpu, 'target': target, 'phase': phase, 'ok': len(ok), 'total': len(rows),
                        'prompt_tokens': _median(ok, 'prompt_tokens'), 'completion_tokens': _median(ok, 'completion_tokens'),
-                       'ttft_s': _median(ok, 'ttft_seconds'), 'stream_tps': _median(ok, 'stream_tps_estimate'),
+                       'ttft_s': _median(ok, 'ttft_seconds'), 'elapsed_s': _median(ok, 'elapsed_seconds'),
+                       'stream_tps': _median(ok, 'stream_tps_estimate'),
                        'e2e_tps': _median(ok, 'e2e_completion_tps'), 'prompt_per_ttft': _median(ok, 'prompt_tokens_per_ttft'),
                        'cached_tokens': _median(ok, 'cached_prompt_tokens'), 'peak_gpu_mib': peak,
                        'observed_links': '; '.join(sorted(links)),
@@ -85,11 +86,11 @@ def _fmt(value):
 
 
 COLUMNS = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens',
-           'completion_tokens', 'ttft_s', 'stream_tps', 'e2e_tps', 'prompt_per_ttft', 'cached_tokens',
+           'completion_tokens', 'ttft_s', 'elapsed_s', 'stream_tps', 'e2e_tps', 'prompt_per_ttft', 'cached_tokens',
            'peak_gpu_mib', 'observed_links', 'reason')
 NOTES = ('Medians across matching observations. Target context is approximate; actual tokens are API-reported. '
          'Stream t/s estimates generation from first to last observed output and can include reasoning tokens '
-         'or transport batching; it is not an engine-internal decode counter. Prompt tokens/TTFT includes '
+         'or transport batching. Elapsed time covers the entire request. Prompt tokens/TTFT includes '
          'network, queuing and processing, not pure prefill. Prefix reuse is attempted, not guaranteed. '
          'GPU peak is sampled, per-device, not an allocator high-water mark. Missing measurements are shown as -. '
          'Link observations can include idle intervals; see raw utilization and bridge samples. '
@@ -138,7 +139,7 @@ def write_report(records, directory, *, state=None, run_id=None):
     heading = f'Run {run_id}: {state}' if run_id and state else (state or 'Ledger snapshot')
     md = ['# Infer-stack benchmark report', '', heading, '', progress, '', NOTES, '',
           f'{len(records)} records; {len(ready)} endpoint acquisitions ready; {len(issues)} endpoint/release issues.', '']
-    compact = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens', 'completion_tokens', 'ttft_s', 'stream_tps', 'e2e_tps')
+    compact = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens', 'completion_tokens', 'ttft_s', 'elapsed_s', 'stream_tps', 'e2e_tps')
     def md_cell(x):
         return _fmt(x).replace('|', '\\|').replace('\n', ' ')
     md.extend(['| ' + ' | '.join(compact) + ' |', '| ' + ' | '.join(['---'] * len(compact)) + ' |'])

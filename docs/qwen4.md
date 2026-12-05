@@ -152,8 +152,9 @@ infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
 The earlier 4K configuration completed all 12 trials on one RTX 3090 with
 512- and 2,048-token targets and a 128-token generation budget. Fresh requests
 took 7.9–11.9 seconds to first streamed output and generated 4.6–4.8 tokens/s
-end to end across the two target medians. Serving at the new 128K default still
-needs a live run with the pinned image.
+end to end across the two target medians. A later 128K run completed all 18
+requests up to about 115,000 input tokens. The sampled peak was 21.9 GiB.
+[Same-GPU comparison](benchmark.md#long-context-comparison-on-one-rtx-3090)
 
 ### Try a 256K context on a 24 GB GPU
 
