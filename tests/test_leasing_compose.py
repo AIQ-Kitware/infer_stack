@@ -331,6 +331,11 @@ def test_suggested_hyperqwen_renders_what_the_old_recipe_did():
     ]
 
 
+def test_runtime_compose_init_reaches_the_engine_service():
+    svc = _hyperqwen_from_suggestion(compose={'init': True})
+    assert svc['init'] is True
+
+
 def test_the_long_context_profile_is_only_catalog_data():
     """Fast -> long: edit max_model_len and two env values; no code knows the mode."""
     from infer_stack.leasing.suggest import builtin_pool

@@ -1129,3 +1129,16 @@ Ampere hardware. The tests cover the rendered context, cache
 settings and gateway limit. The focused suite passed 187 tests with
 four skips. The new contexts have yet to be exercised live with the
 pinned image.
+
+## 2026-12-05 09:16:43 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The dashboard could
+not open a catalog containing `runtime.compose.init: true`. The Compose
+renderer already forwards that block. The allowlist change in f99c7f7
+had stayed on its feature branch, so the same catalog passed the
+benchmark checkout and failed in the dashboard checkout.
+
+Ported just the allowlist change to dev/0.7.4 and tested that the
+declared setting reaches the engine service. The local serving catalog
+validated, and the focused catalog, Compose, profile and dashboard
+suite passed 158 tests with five skips.
