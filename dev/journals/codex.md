@@ -1142,3 +1142,14 @@ Ported just the allowlist change to dev/0.7.4 and tested that the
 declared setting reaches the engine service. The local serving catalog
 validated, and the focused catalog, Compose, profile and dashboard
 suite passed 158 tests with five skips.
+
+## 2026-12-05 09:38:56 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied a live
+bench report for the 256K Qwen4 IQ4_XS variant. Its serving fingerprint
+matches the registered 262144-token q8_0 configuration. The RTX 3090
+completed all six trials at 112K and 216K prompt targets. Fresh ingestion
+took about 108 seconds at the larger target. A continuation of the same
+prefix reached first output in under a second. The serving guide records
+the new capacity and latency evidence. Task quality, exact GPU residency,
+and behavior on other hardware remain open.

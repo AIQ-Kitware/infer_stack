@@ -10,7 +10,7 @@ The native BF16 profile served requests through infer-stack on one RTX PRO
 | `qwen4-35b-a3b` | Official BF16 checkpoint, native vLLM | One 96-GiB NVIDIA GPU, SM90 through SM120 | 131072 |
 | `qwen4-35b-a3b-unsloth-q4` | Unsloth UD-Q4_K_M, llama.cpp CUDA | One 32-GiB or larger NVIDIA GPU, Ampere or newer | 8192 |
 | `qwen4-35b-a3b-unsloth-iq4-xs` | Unsloth UD-IQ4_XS, llama.cpp CUDA | One 24-GiB or larger NVIDIA GPU, Ampere or newer | 131072 |
-| `qwen4-35b-a3b-unsloth-iq4-xs-256k` | Same UD-IQ4_XS with `q8_0` K/V cache, llama.cpp CUDA | Experimental on one 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-256k` | Same UD-IQ4_XS with `q8_0` K/V cache, llama.cpp CUDA | One 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
 The profiles currently require Compose: the native profile needs a per-endpoint
@@ -158,15 +158,19 @@ needs a live run with the pinned image.
 ### Try a 256K context on a 24 GB GPU
 
 The opt-in variant uses the same weights and cache directory with one serving
-slot, Flash Attention, and an 8-bit K/V cache. Test it on an idle card. The
-larger window can increase offload to CPU and time to first output. GPU fit,
-throughput and long-context quality for this configuration remain unmeasured.
+slot, Flash Attention, and an 8-bit K/V cache. On one RTX 3090 at PCIe Gen3
+×16, all six synthetic benchmark trials completed. A fresh 221,697-token
+prompt took 108 seconds to first output and streamed 256 output tokens at
+an estimated 30.8 tokens/s. Appending to the preceding prompt reached first
+output in 0.86 seconds at 222,280 input tokens. The sweep used one repeat
+per prompt target and measured serving performance. Long-context task
+quality, peak VRAM, and offload distribution remain unmeasured in that run.
 
 ```bash
 ep=qwen4-35b-a3b-unsloth-iq4-xs-256k
 infer-stack catalog import "$ep" --backend compose
 infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
-    --contexts 32768,221184 --generation_tokens 256 --repeats 1 \
+    --contexts 114688,221184 --generation_tokens 256 --repeats 1 \
     --timeout 7200 --request_timeout 3600
 ```
 
