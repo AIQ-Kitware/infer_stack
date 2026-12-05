@@ -51,6 +51,103 @@ def test_add_model_endpoint_roundtrips_and_validates(tmp_path):
     assert ep.reclaim == 'keep-warm'
 
 
+@pytest.mark.parametrize('source', ['inline', 'stdin', 'file', 'named'])
+def test_endpoint_add_yaml_roundtrips(tmp_path, monkeypatch, source):
+    import io
+    from infer_stack.cli import ManageCLI
+
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    entry = {
+        'engine': 'llama.cpp', 'model': 'm', 'served_name': 'chat',
+        'sharing': {'mode': 'shared-compatible'},
+        'placement': {'min_vram_gib': 23.9, 'weight_floor': False},
+        'runtime': {
+            'image': 'example/llama:tag', 'max_model_len': 131072,
+            'command': ['--ctx-size', '{max_model_len}', '--port', '{port}'],
+            'env': {'LLAMA_ARG_FLASH_ATTN': 'on', 'LLAMA_ARG_CACHE_TYPE_K': 'q8_0',
+                    'LLAMA_ARG_CACHE_TYPE_V': 'q8_0', 'TEXT': '001'},
+            'mounts': {'/models': 'm/cache'},
+        },
+    }
+    text = yaml.safe_dump({'chat': entry} if source == 'named' else entry)
+    if source == 'inline':
+        args = ['chat', '--yaml', text]
+    elif source == 'file':
+        path = tmp_path / 'endpoint with spaces.yaml'
+        path.write_text(text)
+        args = ['chat', '--yaml-file', str(path)]
+    else:
+        monkeypatch.setattr('sys.stdin', io.StringIO(text))
+        args = ([] if source == 'named' else ['chat']) + ['--yaml', '-']
+    # Exercise the modal parser, not only the leaf's programmatic entry point.
+    ManageCLI.main(argv=['catalog', 'endpoint', 'add', *args, *_opts(tmp_path)])
+    data = yaml.safe_load((tmp_path / 'catalog.yaml').read_text())
+    assert data['endpoints'] == {'chat': entry}
+    assert Catalog.load(cat_path(tmp_path)).endpoints['chat'].runtime['max_model_len'] == 131072
+
+
+def test_endpoint_add_yaml_conflict_dry_run_and_force(tmp_path, capsys):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    path = tmp_path / 'catalog.yaml'
+    original = ['e', '--yaml', '{model: m, runtime: {max_model_len: 8192}}',
+                *_opts(tmp_path)]
+    changed = ['e', '--yaml', '{model: m, runtime: {max_model_len: 131072}}',
+               *_opts(tmp_path)]
+    before = path.read_bytes()
+    EndpointAddCLI.main(argv=[*original, '--dry-run'])
+    assert 'max_model_len: 8192' in capsys.readouterr().out
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=original)
+    before = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+    EndpointAddCLI.main(argv=original)
+    assert path.stat().st_mtime_ns == stamp
+    with pytest.raises(SystemExit, match='already exists and differs'):
+        EndpointAddCLI.main(argv=changed)
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=[*changed, '--force', '--dry-run'])
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=[*changed, '--force'])
+    assert Catalog.load(path).endpoints['e'].runtime['max_model_len'] == 131072
+
+
+@pytest.mark.parametrize('args, match', [
+    (['e', '--yaml', '[unterminated'], 'cannot read endpoint YAML'),
+    (['e', '--yaml', '[a, b]'], 'nonempty YAML mapping'),
+    (['--yaml', '{one: {model: m}, two: {model: m}}'], 'give NAME'),
+    (['e', '--yaml', '{model: missing}'], 'unknown model'),
+    (['e', '--yaml', '{model: m, served_name: new, public_name: old}'],
+     'both.*served_name.*public_name'),
+    (['e', '--yaml', '{model: m}', '--max-model-len', '8192'],
+     'YAML input cannot be combined'),
+    (['e', '--yaml', '{model: m}', '--yaml-file', 'unused.yaml'], 'not both'),
+])
+def test_endpoint_add_yaml_rejects_invalid_input(tmp_path, args, match):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    path = tmp_path / 'catalog.yaml'
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match=match):
+        EndpointAddCLI.main(argv=[*args, *_opts(tmp_path)])
+    assert path.read_bytes() == before
+
+
+def test_endpoint_add_yaml_external_and_legacy_noop(tmp_path):
+    path = tmp_path / 'catalog.yaml'
+    assert EndpointAddCLI.main(argv=[
+        '--yaml', 'remote: {external: {api_base: "http://box:8000/v1", model: m}}',
+        *_opts(tmp_path),
+    ]) == 0
+    assert Catalog.load(path).endpoints['remote'].external.model == 'm'
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    args = ['e', '--yaml', '{model: m, public_name: upstream}', *_opts(tmp_path)]
+    EndpointAddCLI.main(argv=args)
+    stamp = path.stat().st_mtime_ns
+    EndpointAddCLI.main(argv=args)
+    assert path.stat().st_mtime_ns == stamp
+    entry = yaml.safe_load(path.read_text())['endpoints']['e']
+    assert entry == {'model': 'm', 'served_name': 'upstream'}
+
+
 def test_endpoint_edit_refuses_active_lease_and_prints_release_command(tmp_path, capsys):
     from infer_stack.leasing.ledger import Ledger, SqliteStore
 

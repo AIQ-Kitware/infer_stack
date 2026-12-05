@@ -2,6 +2,14 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Register endpoints from YAML
+
+- `catalog endpoint add NAME --yaml TEXT`, `--yaml -` (stdin), and
+  `--yaml-file PATH` accept the complete endpoint schema, including nested
+  runtime and placement fields. Omit NAME to accept a single named mapping
+  from `catalog endpoint show NAME`. Catalog validation, collision checks,
+  idempotency, `--force`, and `--dry-run` retain the existing add semantics.
+
 ### Show when a lease was created
 
 - `infer-stack leases` and the remote dashboard show lease creation times in

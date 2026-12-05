@@ -81,6 +81,53 @@ The named stack profiles of earlier releases (`setup`, `switch`,
 `--profile`) are gone; see
 [docs/stack-graph-profiles.md](stack-graph-profiles.md).
 
+## Add an endpoint from YAML
+
+Use the existing catalog model (or register it first with `catalog model add`).
+The YAML describes a complete endpoint, not a patch to an existing endpoint.
+It accepts all endpoint fields, including nested runtime settings, placement,
+sharing, and external routes.
+
+```bash
+infer-stack catalog endpoint add chat --yaml - <<'YAML'
+engine: vllm
+model: smol135
+runtime:
+  max_model_len: 8192
+  env:
+    SOME_SETTING: 'on'
+placement:
+  min_vram_gib: 8
+reclaim:
+  policy: stop
+YAML
+
+# The same command also accepts inline YAML or a file.
+infer-stack catalog endpoint add chat-small --yaml '{engine: vllm, model: smol135}'
+infer-stack catalog endpoint add chat-custom --yaml-file endpoint.yaml
+```
+
+Use distinct aliases for distinct experiments. Re-registering an identical
+entry does not rewrite the catalog; a different existing entry is refused
+unless `--force` is given. `--force` replaces the entire endpoint, and
+`--dry-run` previews the validated catalog without writing. Do not combine
+YAML input with endpoint-building flags such as `--model` or `--runtime`.
+Use `catalog endpoint edit` to change selected fields on a live catalog.
+
+If the YAML is a single alias-to-endpoint mapping, omit the positional name.
+This makes the output of `catalog endpoint show NAME` reusable directly:
+
+```bash
+infer-stack catalog endpoint show chat > chat.yaml
+infer-stack catalog endpoint add --yaml-file chat.yaml
+# Equivalent with stdin:
+infer-stack catalog endpoint add --yaml - < chat.yaml
+```
+
+The referenced model/host must already be registered in the destination
+catalog. The command uses the same catalog validation and atomic writer as
+other add commands.
+
 ## Edit an endpoint
 
 Run on the serving host:

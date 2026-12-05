@@ -28,6 +28,7 @@ from ..leasing.catalog_edit import (
     merge_catalog_fragment,
     next_indexed_name,
     slug_alias,
+    validate_catalog_source,
     write_catalog_source,
 )
 from ..leasing.launch import LLAMA_CPP
@@ -726,6 +727,11 @@ class EndpointAddCLI(_CatalogCommon):
     ``NAME`` when you want a stable alias decoupled from the model (e.g. ``chat``
     you can re-point).
 
+    ``--yaml`` accepts a complete endpoint mapping as text (``-`` reads
+    stdin); ``--yaml-file`` reads the same format from a file. With no NAME,
+    provide a single alias-to-endpoint mapping, as emitted by endpoint show.
+    YAML input replaces the field-building flags, not the existing catalog.
+
     ``--external-api-base`` and ``--external-model`` instead register a server
     that already runs elsewhere (OpenAI-compatible): infer-stack routes the
     alias to it through the gateway and runs nothing, so none of the runtime
@@ -738,6 +744,14 @@ class EndpointAddCLI(_CatalogCommon):
     name = kw.Value(
         None, position=1, type=str,
         help='Endpoint alias (default: {model}-N, auto-incrementing).',
+    )
+    yaml = kw.Value(
+        None, parser=str,
+        help='Complete endpoint YAML mapping, or - to read stdin. '
+             'Omit NAME for a single alias-to-endpoint mapping.',
+    )
+    yaml_file = kw.Value(
+        None, type=str, help='Read endpoint YAML from a file instead.',
     )
     engine = kw.Value(None, type=str, choices=['vllm', LLAMA_CPP, 'ollama'],
                       help='How infer-stack runs it (default: vllm).')
@@ -812,6 +826,8 @@ class EndpointAddCLI(_CatalogCommon):
         config = cls.cli(argv=argv, data=kwargs)
         path = _catalog_path(config)
         data = load_catalog_source(path)
+        if config.yaml is not None or config.yaml_file is not None:
+            return cls._add_yaml(config, path, data)
         if config.external_api_base or config.external_model or config.external_api_key_env:
             return cls._add_external(config, path, data)
         if config.name:
@@ -876,6 +892,66 @@ class EndpointAddCLI(_CatalogCommon):
             print(f"added endpoint '{name}'{model_note}")
         return 0
 
+
+    @classmethod
+    def _add_yaml(cls, config, path, data) -> int:
+        """Register a literal endpoint using the canonical catalog writer."""
+        if config.yaml is not None and config.yaml_file is not None:
+            raise SystemExit('endpoint add: choose --yaml or --yaml-file, not both')
+        fields = (
+            'engine', 'model', 'host', 'served_name', 'reclaim', 'protocol',
+            'reasoning_efforts', 'min_vram_gib', 'gpu', 'max_model_len',
+            'gpu_mem', 'tensor_parallel', 'extra_args', 'runtime',
+            'external_api_base', 'external_model', 'external_api_key_env',
+        )
+        given = [f'--{key.replace("_", "-")}' for key in fields
+                 if getattr(config, key) is not None and getattr(config, key) != []]
+        if given:
+            raise SystemExit('endpoint add: YAML input cannot be combined with '
+                             + ', '.join(given))
+        try:
+            if config.yaml_file is not None:
+                text = Path(config.yaml_file).expanduser().read_text(encoding='utf-8')
+            elif config.yaml == '-':
+                text = sys.stdin.read()
+            else:
+                text = config.yaml
+            entry = yaml.safe_load(text)
+        except (OSError, UnicodeError, yaml.YAMLError) as ex:
+            raise SystemExit(f'endpoint add: cannot read endpoint YAML: {ex}') from ex
+        if not isinstance(entry, dict) or not entry:
+            raise SystemExit('endpoint add: expected a nonempty YAML mapping')
+        name = config.name
+        if name is None:
+            if len(entry) != 1:
+                raise SystemExit('endpoint add: give NAME or a single '
+                                 'alias-to-endpoint YAML mapping')
+            name, entry = next(iter(entry.items()))
+        if not isinstance(name, str) or not name.strip():
+            raise SystemExit('endpoint add: expected a nonempty string alias')
+        if not isinstance(entry, dict) or not entry:
+            raise SystemExit('endpoint add: expected a nonempty endpoint mapping')
+
+        # Validate before canonicalizing (e.g. conflicting legacy/current served
+        # names must be rejected, not silently reconciled). Compare canonical
+        # entries so a repeated import of legacy spellings is a true no-op.
+        updated = {**data, 'endpoints': {**data['endpoints'], name: entry}}
+        try:
+            validate_catalog_source(updated)
+            current = canonicalize_catalog_source(data)
+            canonical = canonicalize_catalog_source(updated)
+            action = _exists_guard(current, 'endpoints', name, config.force,
+                                   canonical['endpoints'][name])
+            if action == 'unchanged':
+                if not config.dry_run:
+                    print(f"endpoint '{name}' already up to date")
+                return 0
+            _save_catalog(path, updated, dry_run=config.dry_run)
+        except (TypeError, ValueError, AttributeError, KeyError) as ex:
+            raise SystemExit(f'endpoint add: invalid endpoint YAML: {ex}') from ex
+        if not config.dry_run:
+            print(f"added endpoint '{name}'")
+        return 0
 
     @classmethod
     def _add_external(cls, config, path, data) -> int:
