@@ -923,6 +923,92 @@ class EndpointAddCLI(_CatalogCommon):
         return 0
 
 
+class EndpointEditCLI(_CatalogCommon):
+    """Update selected fields of an existing endpoint on the serving host.
+
+    Example: ``infer-stack catalog endpoint edit chat --max-model-len 131072``.
+    Use ``--set runtime.env.MODE=long`` to edit a nested field. Values are
+    parsed as YAML, just like ``catalog endpoint add --runtime``.
+    """
+
+    __command__ = 'edit'
+    name = kw.Value(None, position=1, type=str, required=True, help='Endpoint alias.')
+    max_model_len = kw.Value(None, type=int, help='Context window in tokens.')
+    fields = kw.Value([], nargs='+', type=str, alias=['set'],
+                      help='Dotted KEY=VALUE edits, e.g. runtime.max_model_len=131072.')
+    ledger = kw.Value(None, type=str, help='Path to the lease ledger SQLite db.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from contextlib import ExitStack
+        from copy import deepcopy
+        import shlex
+
+        from .commands_leasing import _open_ledger
+        from .remote import server_url
+
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        changes = _parse_kv(config.fields)
+        if config.max_model_len is not None:
+            changes['runtime.max_model_len'] = config.max_model_len
+        if not changes:
+            raise SystemExit('endpoint edit: provide --max-model-len or --set KEY=VALUE')
+
+        with ExitStack() as stack:
+            ledger = None
+            if not config.dry_run:
+                if server_url(config):
+                    raise SystemExit(
+                        'endpoint edit updates a local catalog. Run it with the serving host’s local configuration.'
+                    )
+                ledger = _open_ledger(config)
+                stack.callback(ledger.store.close)
+                # Serialize lease admission and the catalog write with the same
+                # authority transaction used by acquire/release.
+                stack.enter_context(ledger.store.transaction())
+            data = load_catalog_source(path)
+            if config.name not in data['endpoints']:
+                raise SystemExit(_not_found(config.name, data))
+            entry = data['endpoints'][config.name]
+            before = deepcopy(entry)
+            for key, value in changes.items():
+                parts = key.split('.')
+                if not all(parts):
+                    raise SystemExit(f'endpoint edit: invalid field path {key!r}')
+                target = entry
+                for part in parts[:-1]:
+                    target = target.setdefault(part, {})
+                    if not isinstance(target, dict):
+                        raise SystemExit(f'endpoint edit: {key!r} crosses a field that is not a mapping')
+                target[parts[-1]] = value
+
+            if ledger is not None:
+                if entry == before:
+                    print(f"endpoint '{config.name}' already up to date")
+                    return 0
+                leases = ledger.active_endpoint_leases(config.name)
+                if leases:
+                    flags = []
+                    for name in ('ledger', 'config_dir', 'data_dir'):
+                        value = getattr(config, name)
+                        if value:
+                            flags.extend((f'--{name.replace("_", "-")}', value))
+                    commands = [
+                        shlex.join(['infer-stack', 'release', lease.id, '--evict', *flags])
+                        for lease in leases
+                    ]
+                    raise SystemExit(
+                        f"endpoint edit: '{config.name}' is in use. To release its leases "
+                        "and evict their idle deployments, run:\n  " + '\n  '.join(commands)
+                    )
+            _save_catalog(path, data, dry_run=config.dry_run)
+
+        if not config.dry_run:
+            print(f"edited endpoint '{config.name}' in {path}")
+        return 0
+
+
 class EndpointListCLI(_PathOverridesMixin):
     """List endpoint names."""
     __command__ = 'list'
@@ -985,6 +1071,7 @@ class CatalogEndpointCLI(kw.ModalCLI):
     """Manage catalog endpoints."""
     __command__ = 'endpoint'
     add = EndpointAddCLI
+    edit = EndpointEditCLI
     list = EndpointListCLI
     show = EndpointShowCLI
     rm = EndpointRmCLI

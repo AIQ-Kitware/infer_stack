@@ -15,7 +15,7 @@ sections:
   `quantization`, `dtype`);
 * `endpoints`: served API names. Each picks an `engine` (`vllm`, `llama.cpp`, or `ollama`),
   a `model` (a `models` key, or an Ollama tag), and optionally `runtime`
-  (vLLM settings), `protocol`, `placement`, `sharing` and `reclaim`;
+  (launch settings), `protocol`, `placement`, `sharing` and `reclaim`;
 * `runtime_hosts`: Ollama daemons, each with its GPUs and daemon settings;
 * `bundles`: named lists of endpoints to acquire together.
 
@@ -80,6 +80,21 @@ Open WebUI -> vLLM / Ollama                # config set litellm false
 The named stack profiles of earlier releases (`setup`, `switch`,
 `--profile`) are gone; see
 [docs/stack-graph-profiles.md](stack-graph-profiles.md).
+
+## Edit an endpoint
+
+Run on the serving host:
+
+```bash
+infer-stack catalog endpoint edit chat --max-model-len 131072
+infer-stack catalog endpoint edit chat --set runtime.env.MODE=long
+```
+
+The editor merges the specified fields and validates the resulting catalog.
+It checks the local lease ledger before writing. If an active lease protects
+the endpoint or a shared deployment serving it, the command prints the
+corresponding `infer-stack release LEASE_ID --evict` commands. Use
+`--dry-run` to preview the YAML. Acquire the endpoint again to use the edit.
 
 ## Constraining placement to specific GPUs
 

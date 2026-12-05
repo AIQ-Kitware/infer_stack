@@ -337,22 +337,27 @@ def _make_backend(config, *, interactive: bool = False):
 
 def _open_controller(config, *, interactive: bool = False) -> Controller:
     from .._log import configure_logging
-    from ..paths import get_setting
 
     from .remote import server_url
     if getattr(config, '__command__', None) != 'server' and server_url(config):
         raise SystemExit('This verb does not yet support remote control; no local ledger was opened')
     configure_logging()  # narrate the leasing verbs (stderr); off the help path
+    ledger = _open_ledger(config)
+    return Controller(ledger, _make_backend(config, interactive=interactive))
+
+
+def _open_ledger(config) -> Ledger:
+    """Select the serving authority's store without initializing a backend."""
+    from ..paths import get_setting
+
     _apply_path_overrides(config)
-    ledger_path = config.ledger or str(default_ledger_path())
+    ledger_path = getattr(config, 'ledger', None) or str(default_ledger_path())
     dsn_file = getattr(config, 'postgres_dsn_file', None) or get_setting('postgres_dsn_file')
     if dsn_file:
         from ..control.http import private_text
         from ..leasing.postgres import PostgresStore
-        ledger = Ledger(PostgresStore(private_text(dsn_file)))
-    else:
-        ledger = Ledger(SqliteStore(ledger_path))
-    return Controller(ledger, _make_backend(config, interactive=interactive))
+        return Ledger(PostgresStore(private_text(dsn_file)))
+    return Ledger(SqliteStore(ledger_path))
 
 
 def _catalog_path(config) -> Path:

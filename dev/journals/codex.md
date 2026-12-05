@@ -1153,3 +1153,19 @@ took about 108 seconds at the larger target. A continuation of the same
 prefix reached first output in under a second. The serving guide records
 the new capacity and latency evidence. Task quality, exact GPU residency,
 and behavior on other hardware remain open.
+
+## 2026-12-05 10:03:46 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user needs to
+change an endpoint's context in one command and get actionable feedback
+if it is in use. The endpoint editor merges selected fields through the
+existing catalog writer. It opens the same local ledger as acquisition
+and holds its transaction across the lease check and catalog write.
+A blocking lease prints the corresponding release-and-evict command,
+including any explicit configuration or ledger paths. A preview uses
+the existing dry-run writer.
+
+Tests cover active and expired leases, an alias on a shared deployment,
+and a partial edit that preserves adjacent runtime fields. The CLI also
+updated a temporary 4K catalog to 128K through the normal command path.
+The catalog, leasing, profile and rendering tests passed 195 tests.

@@ -10,6 +10,7 @@ from infer_stack.cli.commands_catalog import (
     CatalogInitCLI,
     CatalogSuggestCLI,
     EndpointAddCLI,
+    EndpointEditCLI,
     EndpointRmCLI,
     HostAddCLI,
     ModelAddCLI,
@@ -48,6 +49,70 @@ def test_add_model_endpoint_roundtrips_and_validates(tmp_path):
     assert ep.runtime['max_model_len'] == 8192
     assert ep.runtime['extra_args'] == ['--dtype=half', '--enforce-eager']
     assert ep.reclaim == 'keep-warm'
+
+
+def test_endpoint_edit_refuses_active_lease_and_prints_release_command(tmp_path, capsys):
+    from infer_stack.leasing.ledger import Ledger, SqliteStore
+
+    path = tmp_path / 'catalog.yaml'
+    ledger_path = tmp_path / 'lease ledger.db'
+    path.write_text(yaml.safe_dump({
+        'models': {'m': {'source': 'hf://org/M'}},
+        'endpoints': {'chat': {'model': 'm', 'runtime': {
+            'image': 'example/vllm:tag', 'max_model_len': 4096,
+            'env': {'KEEP': 'yes'},
+        }}},
+    }))
+    before = path.read_bytes()
+    ledger = Ledger(SqliteStore(ledger_path))
+    requests = Catalog.load(path).resolve_requests(['chat'])
+    lease = ledger.acquire('test', requests).lease
+    args = ['chat', '--catalog', str(path), '--ledger', str(ledger_path),
+            '--max-model-len', '131072', '--set', 'runtime.env.MODE=long']
+
+    with pytest.raises(SystemExit) as error:
+        EndpointEditCLI.main(argv=args)
+    assert f"infer-stack release {lease.id} --evict --ledger '{ledger_path}'" in str(error.value)
+    assert path.read_bytes() == before
+
+    assert EndpointEditCLI.main(argv=[*args, '--dry-run']) == 0
+    assert 'max_model_len: 131072' in capsys.readouterr().out
+    assert path.read_bytes() == before
+
+    ledger.release(lease.id)
+    expired = Ledger(ledger.store, clock=lambda: 100)
+    expired.acquire('expired', requests, ttl_seconds=180)
+    assert EndpointEditCLI.main(argv=args) == 0
+    runtime = Catalog.load(path).endpoints['chat'].runtime
+    assert runtime == {'image': 'example/vllm:tag', 'max_model_len': 131072,
+                       'env': {'KEEP': 'yes', 'MODE': 'long'}}
+    ledger.store.close()
+
+
+def test_endpoint_edit_refuses_lease_on_shared_deployment(tmp_path):
+    from infer_stack.leasing.ledger import Ledger, SqliteStore
+
+    path = tmp_path / 'catalog.yaml'
+    entry = {'model': 'm', 'served_name': 'shared',
+             'runtime': {'max_model_len': 4096}}
+    path.write_text(yaml.safe_dump({
+        'models': {'m': {'source': 'hf://org/M'}},
+        'endpoints': {'chat': dict(entry), 'other': dict(entry)},
+    }))
+    cat = Catalog.load(path)
+    ledger_path = tmp_path / 'ledger.db'
+    ledger = Ledger(SqliteStore(ledger_path))
+    original = ledger.acquire('first', cat.resolve_requests(['chat'])).lease
+    shared = ledger.acquire('second', cat.resolve_requests(['other'])).lease
+    assert original.deployment_ids == shared.deployment_ids
+    ledger.release(original.id)
+
+    args = ['chat', '--catalog', str(path), '--ledger', str(ledger_path),
+            '--max-model-len', '131072']
+    with pytest.raises(SystemExit, match=f'infer-stack release {shared.id} --evict'):
+        EndpointEditCLI.main(argv=args)
+    assert Catalog.load(path).endpoints['chat'].runtime['max_model_len'] == 4096
+    ledger.store.close()
 
 
 def test_endpoint_add_exact_gpu_pin_merges_with_vram_placement(tmp_path):
