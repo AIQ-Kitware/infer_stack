@@ -15,6 +15,12 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - `infer-stack leases` and the remote dashboard show lease creation times in
   UTC. JSON status includes original creation and last heartbeat in Unix seconds.
 
+### Inspect leased endpoints in the TUI
+
+- Edit opens a read-only settings form for an actively leased endpoint, with
+  a persistent release-before-editing message and complete catalog YAML.
+  Saving checks for protecting leases again, including shared deployments.
+
 ### Preserve literal child arguments after `run --`
 
 - Split the child command before configuration parsing. Numeric-looking tokens

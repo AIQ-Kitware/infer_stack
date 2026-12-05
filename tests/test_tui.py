@@ -718,27 +718,103 @@ def test_tui_add_endpoint_writes_advanced_params(tmp_path):
     assert on_disk['endpoints']['big']['runtime']['tensor_parallel_size'] == 2
 
 
-def test_tui_edit_blocked_while_served(tmp_path):
+@pytest.mark.parametrize('shared', [False, True])
+def test_tui_edit_is_read_only_while_served(tmp_path, monkeypatch, shared):
     import yaml
-    from textual.widgets import DataTable
+    from textual.widgets import Button, DataTable, Input, Select, Static
 
-    from infer_stack.tui import InferStackTUI
+    from infer_stack.leasing import Catalog
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
 
-    controller, catalog = _ctx()
+    controller, _ = _ctx()
+    entry = {'engine': 'vllm', 'model': 'qc', 'served_name': 'shared',
+             'runtime': {'max_model_len': 131072, 'env': {'MODE': 'long'},
+                         'mounts': {'/models': 'cache'}}}
+    raw = {**CATALOG, 'endpoints': {'qwen-coder': entry, 'qwen-fast': dict(entry)}}
+    catalog = Catalog.from_dict(raw)
     catalog_path = tmp_path / 'catalog.yaml'
-    catalog_path.write_text(yaml.safe_dump(CATALOG))
-    controller.acquire('me', catalog.resolve_names(['qwen-coder']))  # serve it
+    catalog_path.write_text(yaml.safe_dump(raw))
+    before = catalog_path.read_bytes()
+    ledger = controller.ledger
+    lease = ledger.acquire('me', catalog.resolve_requests(['qwen-coder'])).lease
+    if shared:
+        other = ledger.acquire('other', catalog.resolve_requests(['qwen-fast'])).lease
+        assert lease.deployment_ids == other.deployment_ids
+        ledger.release(lease.id)
+        lease = other
+    assert ledger.active_endpoint_leases('qwen-coder')
+    monkeypatch.setattr('infer_stack.hardware.detect_inventory', lambda: {'gpus': []})
 
     async def scenario():
         app = InferStackTUI(controller, catalog, interval=999,
                             proc_factory=lambda svc: None,
                             catalog_path=str(catalog_path))
-        async with app.run_test() as pilot:
+        async with app.run_test(size=(100, 40)) as pilot:
             await pilot.pause()
-            app.query_one('#endpoints', DataTable).move_cursor(row=0)  # qwen-coder
+            app.query_one('#endpoints', DataTable).move_cursor(row=0)
             app.action_edit_endpoint()
+            await app.workers.wait_for_complete()
             await pilot.pause()
-            assert 'served' in str(app.query_one('#status').render())
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            assert 'release it before editing' in str(screen.query_one('#endpoint-read-only', Static).render())
+            assert screen.query_one('#e-mml', Input).value == '131072'
+            assert all(widget.disabled for widget in screen.query(Input))
+            assert all(widget.disabled for widget in screen.query(Select))
+            assert screen.query_one('#ok', Button).disabled
+            detail = str(screen.query_one('#endpoint-catalog-yaml', Static).render())
+            assert 'MODE: long' in detail and 'mounts:' in detail
+            # Even a synthetic Save event cannot submit the read-only form.
+            screen.on_button_pressed(Button.Pressed(screen.query_one('#ok', Button)))
+            assert app.screen is screen
+            assert catalog_path.read_bytes() == before
+            await pilot.click('#cancel')
+            await pilot.pause()
+            ledger.release(lease.id)
+            app.action_edit_endpoint()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            assert not screen.query_one('#e-mml', Input).disabled
+            assert not screen.query_one('#ok', Button).disabled
+            assert catalog_path.read_bytes() == before
+
+    _run(scenario)
+
+
+def test_tui_endpoint_save_rechecks_lease(tmp_path):
+    import yaml
+    from textual.widgets import Input
+
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
+
+    controller, catalog = _ctx()
+    catalog_path = tmp_path / 'catalog.yaml'
+    catalog_path.write_text(yaml.safe_dump(CATALOG))
+    before = catalog_path.read_bytes()
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            catalog_path=str(catalog_path))
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            app._show_endpoint_editor('qwen-coder', CATALOG['endpoints']['qwen-coder'], {'gpus': []})
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            screen.query_one('#e-mml', Input).value = '131072'
+            # An acquisition from another client after the form was opened.
+            lease = controller.ledger.acquire('other', catalog.resolve_requests(['qwen-coder'])).lease
+            notices = []
+            app.notify = lambda message, **kw: notices.append(message)
+            await pilot.click('#ok')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert any('release it before editing' in msg for msg in notices)
+            assert catalog_path.read_bytes() == before
+            assert lease.id in [le.id for le in controller.ledger.active_endpoint_leases('qwen-coder')]
 
     _run(scenario)
 
@@ -2062,7 +2138,7 @@ def test_tui_header_shows_the_running_version():
 
 
 def test_tui_refusals_pop_up_instead_of_doing_nothing():
-    """`Edit` on an actively served endpoint must say so in a popup.
+    """`Remove` on an actively served endpoint must say so in a popup.
 
     This is the case that looked like a dead button: the refusal was a status
     line only, and the next refresh tick wiped it.
@@ -2081,11 +2157,11 @@ def test_tui_refusals_pop_up_instead_of_doing_nothing():
                             proc_factory=lambda svc: None)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.catalog_path = Path('catalog.yaml')     # editing is otherwise refused earlier
+            app.catalog_path = Path('catalog.yaml')     # removal is otherwise refused earlier
             notifications = []
             app.notify = lambda message, **kw: notifications.append((message, kw))
             app.query_one('#endpoints').focus()
-            app.action_edit_endpoint()
+            app.action_remove_endpoint()
             for _ in range(5):                    # survives refresh ticks
                 await pilot.pause()
             seen['notifications'] = notifications
@@ -2095,7 +2171,7 @@ def test_tui_refusals_pop_up_instead_of_doing_nothing():
     _run(scenario)
     assert seen['notifications'], 'a refused action must raise a popup'
     message, kwargs = seen['notifications'][0]
-    assert 'actively served' in message and 'release it before editing' in message
+    assert 'actively served' in message and 'release it before removing' in message
     assert kwargs.get('severity') == 'warning'
     assert 'actively served' in seen['status']    # and the status line keeps it
     assert 'warn: ' in seen['applog'] and 'actively served' in seen['applog']

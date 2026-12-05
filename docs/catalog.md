@@ -143,6 +143,11 @@ the endpoint or a shared deployment serving it, the command prints the
 corresponding `infer-stack release LEASE_ID --evict` commands. Use
 `--dry-run` to preview the YAML. Acquire the endpoint again to use the edit.
 
+In the TUI, **Edit** opens an actively leased endpoint in read-only mode.
+You can scroll through its settings, including the complete catalog YAML,
+but cannot change or save them until you release the protecting leases and
+reopen Edit. This also applies to aliases that share a leased deployment.
+
 ## Constraining placement to specific GPUs
 
 ```bash

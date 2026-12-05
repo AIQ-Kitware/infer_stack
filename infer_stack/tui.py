@@ -506,6 +506,8 @@ class _AddEndpointScreen(ModalScreen):
     an existing endpoint.  Fields this wizard does not own (``mounts``,
     ``protocol``, ...) are preserved when editing.  An entry still using the
     old ``serve_recipe`` is shown, and saved, as the generic fields it means.
+    A lease-protected endpoint opens the same form in read-only mode, with
+    its complete catalog entry available for inspecting long or hidden fields.
     """
 
     CSS = """
@@ -521,6 +523,8 @@ class _AddEndpointScreen(ModalScreen):
     #dialog #buttons { height: auto; align-horizontal: right; margin: 1 0 0 0; }
     #dialog #buttons Button { margin: 0 0 0 2; }
     #vllm-opts, #ollama-opts { height: auto; }
+    #endpoint-read-only { color: $warning; height: auto; margin: 0 0 1 0; }
+    #endpoint-catalog-yaml { height: auto; }
     """
 
     def __init__(
@@ -531,10 +535,12 @@ class _AddEndpointScreen(ModalScreen):
         entry: dict | None = None,
         inventory: dict[str, Any] | None = None,
         kubeai: bool = False,
+        read_only_reason: str | None = None,
     ):
         super().__init__()
         self._models = models
         self._edit_name = name
+        self._read_only_reason = read_only_reason
         from .leasing.launch import VLLM, catalog_engine
 
         self._entry = dict(entry or {})
@@ -596,13 +602,18 @@ class _AddEndpointScreen(ModalScreen):
         if 'enable_prefix_caching' in rt:
             prefix_value = 'on' if rt.get('enable_prefix_caching') else 'off'
         with Vertical(id='dialog'):
-            yield Label('Edit endpoint' if editing else 'Add an endpoint',
+            yield Label('View endpoint (read-only)' if self._read_only_reason
+                        else 'Edit endpoint' if editing else 'Add an endpoint',
                         classes='title')
-            yield Static(
-                'The served name clients / Open WebUI request. Pick a model and '
-                'engine; the runtime knobs size and place it on the GPU(s).',
-                classes='hint',
-            )
+            if self._read_only_reason:
+                yield Static(self._read_only_reason, id='endpoint-read-only',
+                             markup=False)
+            else:
+                yield Static(
+                    'The served name clients / Open WebUI request. Pick a model and '
+                    'engine; the runtime knobs size and place it on the GPU(s).',
+                    classes='hint',
+                )
             # Keep Save/Cancel permanently visible. The form itself scrolls on
             # short terminals; adding GPU placement made the old all-in-one
             # dialog taller than the viewport and left Save unreachable.
@@ -708,13 +719,29 @@ class _AddEndpointScreen(ModalScreen):
                      ('scale-to-zero', 'scale-to-zero')],
                     value=reclaim or '', allow_blank=False, id='e-reclaim',
                 )
+                if self._read_only_reason:
+                    # Disabled Inputs cannot be scrolled horizontally; show
+                    # the whole entry too, including mounts and other fields
+                    # that have no form control. Do not interpret YAML as markup.
+                    import yaml
+
+                    yield Label('Complete catalog settings (YAML)')
+                    yield Static(yaml.safe_dump(self._entry, sort_keys=False).rstrip(),
+                                 id='endpoint-catalog-yaml', markup=False)
             with Horizontal(id='buttons'):
-                yield Button('Cancel', id='cancel')
+                yield Button('Close' if self._read_only_reason else 'Cancel', id='cancel')
                 yield Button('Save' if editing else 'Add endpoint',
-                             variant='primary', id='ok')
+                             variant='primary', id='ok',
+                             disabled=bool(self._read_only_reason))
 
     def on_mount(self) -> None:
         self._show_engine(self._entry.get('engine', 'vllm') or 'vllm')
+        if self._read_only_reason:
+            for widget in self.query(Input):
+                widget.disabled = True
+            for widget in self.query(Select):
+                widget.disabled = True
+            self.query_one('#endpoint-form', VerticalScroll).focus()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == 'e-engine':
@@ -778,6 +805,8 @@ class _AddEndpointScreen(ModalScreen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'cancel':
             self.dismiss(None)
+            return
+        if event.button.id != 'ok' or self._read_only_reason:
             return
         try:
             value = self.query_one('#e-model', Select).value
@@ -3495,9 +3524,6 @@ class InferStackTUI(App):
         if not self.catalog_path:
             self._refuse('no catalog path — launch the TUI with a catalog to edit')
             return
-        if name in self._served_endpoints():
-            self._refuse(f'{name} is actively served — release it before editing')
-            return
         from .leasing.catalog_edit import load_catalog_source
         entry = load_catalog_source(self.catalog_path)['endpoints'].get(name, {})
         if 'external' in (entry or {}):
@@ -3524,9 +3550,21 @@ class InferStackTUI(App):
             self.call_from_thread(
                 self._report_error, f'endpoint editor for {name or "new endpoint"}', ex)
 
+    def _endpoint_edit_block_reason(self, name: str) -> str | None:
+        # Use the same protection rule as the CLI, including leases on
+        # another alias sharing this endpoint's deployment.
+        if self.controller.ledger.active_endpoint_leases(name):
+            return (f'{name} is actively served — release it before editing. '
+                    'Reopen Edit after release.')
+        return None
+
     def _show_endpoint_editor(
         self, name: str | None, entry: dict, inventory: dict[str, Any]
     ) -> None:
+        read_only_reason = (self._endpoint_edit_block_reason(name)
+                            if name is not None else None)
+        if read_only_reason:
+            self._status(read_only_reason, sticky_for=15.0)
         self.push_screen(
             _AddEndpointScreen(
                 sorted(self.catalog.models),
@@ -3534,6 +3572,7 @@ class InferStackTUI(App):
                 entry=entry,
                 inventory=inventory,
                 kubeai=self._is_kube,
+                read_only_reason=read_only_reason,
             ),
             self._on_add_endpoint,
         )
@@ -3638,31 +3677,37 @@ class InferStackTUI(App):
                 write_catalog_source,
             )
             catalog_path = self._editable_catalog_path()
-            data = load_catalog_source(catalog_path)
-            name = result['name']
-            if not name:
-                name = next_indexed_name(
-                    data['endpoints'], slug_alias(result['model'])
-                )
-            old_entry = data['endpoints'].get(name)
             new_entry = self._endpoint_entry(result)
-            old_pin = (
-                (old_entry or {}).get('placement') or {}
-            ).get('gpu_indices')
-            new_pin = (new_entry.get('placement') or {}).get('gpu_indices')
-
+            ledger = self.controller.ledger
             stale: list[str] = []
-            if old_entry is not None and old_pin != new_pin:
-                _, deployments = self.controller.ledger.status(
-                    virtual_expiry=True
-                )
-                stale = [
-                    g.id for g in deployments
-                    if g.state == DeploymentState.IDLE and name in g.served
-                ]
-
-            data['endpoints'][name] = new_entry
-            write_catalog_source(catalog_path, data)  # validates before publication
+            # The editor may have opened before another process acquired the
+            # endpoint. Check again under the same authority transaction as
+            # the CLI; no UI callbacks or eviction while the lock is held.
+            with ledger.store.transaction():
+                data = load_catalog_source(catalog_path)
+                name = result['name']
+                if not name:
+                    name = next_indexed_name(
+                        data['endpoints'], slug_alias(result['model'])
+                    )
+                old_entry = data['endpoints'].get(name)
+                blocked = self._endpoint_edit_block_reason(name)
+                if not blocked:
+                    old_pin = (
+                        (old_entry or {}).get('placement') or {}
+                    ).get('gpu_indices')
+                    new_pin = (new_entry.get('placement') or {}).get('gpu_indices')
+                    if old_entry is not None and old_pin != new_pin:
+                        _, deployments = ledger.status(virtual_expiry=True)
+                        stale = [
+                            g.id for g in deployments
+                            if g.state == DeploymentState.IDLE and name in g.served
+                        ]
+                    data['endpoints'][name] = new_entry
+                    write_catalog_source(catalog_path, data)  # validates before publication
+            if blocked:
+                self.call_from_thread(self._refuse, blocked)
+                return
             self.call_from_thread(self._cli, cli.endpoint_add(
                 name, new_entry, force=old_entry is not None))
 
