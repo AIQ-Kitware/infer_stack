@@ -3842,7 +3842,7 @@ class InferStackTUI(App):
 
     def _discovery_inventory(self) -> tuple[dict, bool | str]:
         """Honor the active backend and its placement restrictions."""
-        from .hardware import detect_inventory
+        from .hardware import detect_inventory, host_memory_snapshot
         from .cli.commands_leasing import _resolve_skip_display
         from .cli.context import _filter_inventory_to_allowed
         from types import SimpleNamespace
@@ -3854,6 +3854,11 @@ class InferStackTUI(App):
         inventory = getattr(backend, 'inventory', None)
         if inventory is None:
             inventory = detect_inventory()
+        # GPU inventory is cached by Compose; available RAM is not a static
+        # hardware property. Refresh only real local inventories, not simulated
+        # inventories or cluster nodes.
+        if 'host_memory' in inventory:
+            inventory = {**inventory, 'host_memory': host_memory_snapshot()}
         inventory = _filter_inventory_to_allowed(inventory, getattr(backend, 'allowed_gpus', None))
         skip = _resolve_skip_display(SimpleNamespace(
             skip_display_gpus=getattr(backend, 'skip_display', None)))

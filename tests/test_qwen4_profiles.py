@@ -192,3 +192,68 @@ def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):
     assert actual == {**original, 'engine': 'llama.cpp'}
     after = Catalog.load(path).resolve_endpoint(IQ4_XS).to_request()
     assert before.compat_key == after.compat_key
+
+
+EAGER = {IQ4_XS + '-128k-q8-eager', IQ4_XS + '-256k-eager'}
+LAZY = {IQ4_XS, IQ4_XS + '-128k-q8', IQ4_XS + '-256k'}
+
+
+@pytest.mark.parametrize('available', [None, 0, 14, 24, 39.99, 40, 92, 133])
+def test_eager_suggestions_require_available_host_ram(available):
+    inv = simulate_inventory('1x24@8.6')
+    if available is not None:
+        inv['host_memory'] = {'available_kib': int(available * 1024**2),
+                              'total_kib': 144 * 1024**2}
+    expected = EAGER if available is not None and available >= 40 else set()
+    names = set(suggest_catalog(inv)['endpoints'])
+    assert names & (EAGER | LAZY) == expected
+    names = set(suggest_catalog(inv, all_models=True)['endpoints'])
+    assert names & (EAGER | LAZY) == expected | LAZY
+    # Explicit browsing/import is advisory, not a placement refusal.
+    rows = {r['name']: r for r in profile_choices(inv)}
+    for name in EAGER:
+        assert rows[name]['hardware_fit'] == (name in expected)
+        assert rows[name]['tier'] == 'frontier'
+        assert '40 GiB available host RAM' in rows[name]['requirements']
+        if name not in expected:
+            assert any('host RAM available:' in w for w in rows[name]['warnings'])
+        assert name in rows[name]['fragment']['endpoints']
+    assert all(rows[name]['tier'] == 'optional' for name in LAZY)
+    # Explicit model opt-in keeps the original 128K F16 recipe accessible.
+    assert IQ4_XS in suggest_catalog(inv, include=[IQ4_XS])['endpoints']
+
+
+@pytest.mark.parametrize('gpu', ['1x16@8.6', '1x24@7.5'])
+def test_ram_alone_cannot_make_eager_profiles_fit(gpu):
+    inv = simulate_inventory(gpu)
+    inv['host_memory'] = {'available_kib': 133 * 1024**2}
+    assert not EAGER & set(suggest_catalog(inv)['endpoints'])
+    assert EAGER <= set(discovery_catalog(inv, include_unfitting=True)['endpoints'])
+
+
+@pytest.mark.parametrize('suffix,ctx', [('128k-q8', 131072), ('256k', 262144)])
+def test_eager_runtime_changes_only_loading_mode_and_publishes_reasoning(suffix, ctx):
+    inv = simulate_inventory('1x24@8.6')
+    inv['host_memory'] = {'available_kib': 92 * 1024**2}
+    catalog = Catalog.from_dict(suggest_catalog(inv, all_models=True))
+    name = IQ4_XS + '-' + suffix + '-eager'
+    request = catalog.resolve_endpoint(name).to_request()
+    lazy = catalog.resolve_endpoint(IQ4_XS + '-' + suffix).to_request()
+    runtime = request.spec['runtime']
+    original = lazy.spec['runtime']
+    expected = list(original['command'])
+    assert expected[expected.index('--lazy-mode') + 1] == 'on'
+    expected[expected.index('--lazy-mode') + 1] = 'off'
+    assert runtime == {**original, 'command': expected}
+    assert runtime['max_model_len'] == ctx
+    assert runtime['env']['LLAMA_ARG_FLASH_ATTN'] == 'on'
+    assert runtime['env']['LLAMA_ARG_CACHE_TYPE_K'] == runtime['env']['LLAMA_ARG_CACHE_TYPE_V'] == 'q8_0'
+    assert request.spec['placement']['min_vram_gib'] == 23.9
+    assert request.spec['placement']['weight_floor'] is False
+    assert request.served['reasoning_efforts'] == ['none', 'low', 'high', 'xhigh']
+    assert request.compat_key != lazy.compat_key
+    from infer_stack.leasing.gateway import compose_catalog_route
+    entry = compose_catalog_route(name, request).entry()
+    assert entry['model_info']['supports_reasoning'] is True
+    assert entry['model_info']['reasoning_effort_levels'] == ['none', 'low', 'high', 'xhigh']
+    assert entry['litellm_params']['allowed_openai_params'] == ['reasoning_effort']

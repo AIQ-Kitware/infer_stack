@@ -74,7 +74,8 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
     settings = {'workload': workload.WORKLOAD, 'generation_tokens': generation_tokens,
                 'temperature': 0.0, 'reasoning_effort': effort, 'request_timeout': request_timeout,
                 'repeats': repeats, 'append_lines': 16, 'transport': 'openai-sse'}
-    base = record_base(run_id, endpoint.alias, host, settings)
+    base = {**record_base(run_id, endpoint.alias, host, settings),
+            'host_memory_before_acquire': hardware.host_memory_snapshot()}
     started = time.monotonic()
     outcome = None
     failures = 0
@@ -107,7 +108,8 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         base = {**base, 'deployment_id': dep.id, 'gpus': gpus,
                 'provenance': provenance, 'runtime_image': hardware.image_facts(dep.id),
                 'assigned_gpu_indices': assigned, 'acquire_seconds': acquire_seconds,
-                'sharing_demand_at_acquire': dep.demand}
+                'sharing_demand_at_acquire': dep.demand,
+                'host_memory_after_acquire': hardware.host_memory_snapshot()}
         # A shared live deployment can receive unrelated traffic. Avoid adding
         # benchmark load to a deployment held by another client at acquisition.
         _, live_deployments = controller.ledger.status()
@@ -160,6 +162,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                           ('extended-prefix', workload.prompt(nlines + 16, seed))]
                 for phase, content in phases:
                     print(f'  {target:,} target tokens / {phase} ({repeat + 1}/{repeats})', flush=True)
+                    host_memory_before = hardware.host_memory_snapshot()
                     with hardware.Sampler(gpus) as sampler:
                         try:
                             metrics = request_fn(base_url, key, model, content, max_tokens=generation_tokens, **options)
@@ -169,7 +172,8 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                     record(base, kind='trial', status=status, reason=reason, phase=phase,
                          target_context=target, repeat=repeat, seed=str(seed), prompt_lines=nlines + (16 if phase == 'extended-prefix' else 0),
                          prompt_bytes=len(content.encode()), calibration=calibration, metrics=metrics,
-                         telemetry=sampler.samples)
+                         telemetry=sampler.samples, host_memory_before_trial=host_memory_before,
+                         host_memory_after_trial=hardware.host_memory_snapshot())
                     if status != 'ok':
                         failures += 1
                         # A failed fresh/identical request cannot establish a

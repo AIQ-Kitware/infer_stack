@@ -111,6 +111,46 @@ with 150.9 seconds for Inkling Maya. The stream rates use 256-token samples.
 Use a representative output budget, such as `--generation_tokens 4096`, to
 measure throughput over longer generations.
 
+## Qwen4 host memory residency
+
+On December 5, 2026, the same pinned llama.cpp and Unsloth UD-IQ4_XS
+checkpoint were tested on two RTX 3090 workstations. The eager profiles use
+`--load-mode mmap --lazy-mode off`, `q8_0` for both K/V and one slot. All rows
+below are one repeat of the synthetic workload, 256 output tokens, rounded
+streaming throughput (tokens/s). Available RAM is measured before acquisition.
+
+| Host / Q8 context / condition | PCIe | Available RAM | Target | Fresh | Exact | Extended | Fresh TTFT |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Toothbrush 128K, eager, pressured | Gen3 x2 | 14 GiB | 8K | 5.47 | 99.74 | 12.07 | 21.68 s |
+| Toothbrush 128K, eager, ample | Gen3 x2 | 92 GiB | 8K | 104.58 | 104.31 | 100.98 | 3.08 s |
+| Namek 256K, eager, pressure changing | Gen3 x16 | 24 GiB | 8K | 27.91 | 94.84 | 44.44 | 8.45 s |
+| Namek 256K, eager, ample | Gen3 x16 | 133 GiB | 8K | 97.84 | 97.98 | 97.72 | 3.12 s |
+| Namek 256K, eager, ample | Gen3 x16 | 133 GiB | 216K | 39.85 | 39.79 | 39.65 | 104.53 s |
+
+Namek's final appended 222,188-token prompt reused 221,341 tokens, reached
+first output in 0.83 s and generated at 34.93 tok/s end to end. Sampled peak
+VRAM was 23,196 MiB (22.65 GiB), versus 21,258 MiB for Toothbrush's 128K
+profile. Namek's earlier eager run released a VM mid-benchmark, so its
+216K numbers cannot be treated as a constant-pressure control. Toothbrush's
+low-pressure run does not establish performance with its resized VM active.
+
+The same-machine evidence supports host memory residency as the dominant
+observed bottleneck, not sustained PCIe bandwidth saturation. The machines
+and configured context sizes differ, so this is not a controlled PCIe-width
+comparison. Neither the minimum host RAM requirement nor the independent
+benefit of eager over lazy mode at low pressure is established. Eager loading
+was not enough at high pressure. The long-context drop remains an attention/
+runtime investigation, not proof of one particular kernel bottleneck.
+
+Future ledger records include `host_memory_before_acquire`,
+`host_memory_after_acquire`, `host_memory_before_trial`, and
+`host_memory_after_trial` snapshots (KiB) with available RAM, total RAM,
+shared/cache memory and swap counters when supported. Older records may not
+have these fields. They describe changing host conditions, not serving
+configuration identity; compare observations with similar memory conditions
+rather than blindly aggregating them. See the
+[developer journal](../dev/journals/gpt-6.2-qwen4-memory.md) for run details.
+
 ## Portable records and reports
 
 The default append-only JSONL file is

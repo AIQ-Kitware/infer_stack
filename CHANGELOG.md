@@ -2,6 +2,18 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Suggest Qwen4 eager profiles with host memory headroom
+
+- Add the measured Q8 128K and 256K eager profiles and an explicit lazy Q8
+  128K comparison. Normal suggestions recommend eager variants only with
+  sufficient available host RAM; browse/import remain advisory, and existing
+  catalog entries are preserved.
+- Record host memory availability and swap/cache/shared memory in benchmark
+  observations before/after acquisition and trials. Document the controlled
+  memory-pressure intervention and long-context results.
+- Log the result or failure of live llama.cpp effort discovery; new Qwen4
+  variants inherit the explicit native effort metadata.
+
 ### Discover llama.cpp reasoning effort levels
 
 - Declare the native Qwen4 reasoning levels on both bundled GGUF profiles and

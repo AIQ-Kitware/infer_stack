@@ -11,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..hardware import host_memory_snapshot
+
 
 def _read(path):
     try:

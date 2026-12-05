@@ -118,6 +118,9 @@ def test_lease_cleanup_and_serial_order(tmp_path, monkeypatch):
         return {'base_url': 'http://localhost/v1', 'endpoints': {lease.id: lease.id}, 'serving_provenance': {lease.id: {'digest': lease.id}}}
     monkeypatch.setattr(hardware, 'gpu_facts', lambda *a: [])
     monkeypatch.setattr(hardware, 'image_facts', lambda *a: {})
+    memory = iter(range(100, 200))
+    monkeypatch.setattr(hardware, 'host_memory_snapshot',
+                        lambda: {'available_kib': next(memory)})
     def request(url, key, model, text, **kwargs):
         if kwargs['max_tokens'] != 1 and model == 'a':
             raise RuntimeError('HTTP 500')
@@ -135,3 +138,8 @@ def test_lease_cleanup_and_serial_order(tmp_path, monkeypatch):
     got = ledger.read([path])
     assert [r['status'] for r in got if r['kind'] == 'trial'] == ['failed', 'ok', 'ok', 'ok']
     assert '4 trial observations: 3 successful, 1 failed' in live_path.read_text()
+    for row in (r for r in got if r['kind'] == 'trial'):
+        stamps = [row[k]['available_kib'] for k in (
+            'host_memory_before_acquire', 'host_memory_after_acquire',
+            'host_memory_before_trial', 'host_memory_after_trial')]
+        assert stamps == sorted(set(stamps))

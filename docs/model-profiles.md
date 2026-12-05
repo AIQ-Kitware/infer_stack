@@ -24,7 +24,13 @@ Gemma 4 E2B remains a small multimodal choice; E4B, 26B and 31B are optional.
 Older Qwen, Llama, Mistral, GPT-OSS and comparison variants remain available.
 This is editorial curation, not a measured ranking. Context sizes and VRAM
 requirements are starting estimates. `--all` and `--include` still respect
-hardware eligibility. `--simulate-hardware` is an offline planning tool.
+hardware eligibility. Profiles may additionally declare a minimum amount of
+**available** host RAM for recommendations (`min_host_available_gib` in the
+registry). CLI and TUI use the serving host's current Linux `MemAvailable`;
+unknown or insufficient RAM excludes those profiles from fitting suggestions.
+Browse/import still permits them with an advisory warning. This is neither
+an admission check nor a RAM reservation. `--simulate-hardware` is an offline
+planning tool and does not assume any host RAM.
 
 In `infer-stack tui` (install `infer-stack[tui]`), **Browse models** (`i`)
 searches the complete suggestion registry, including optional and hardware-
@@ -112,9 +118,11 @@ list. Use the browser for the current registry.
   3090; both can be imported and edited from the registry on other hardware.
 
 - **[Qwen4-35B-A3B](qwen4.md):** native vLLM for official BF16 and llama.cpp
-  for Unsloth UD-Q4_K_M and UD-IQ4_XS GGUF. The UD-IQ4_XS 256K profile
-  completed a [long-context benchmark](benchmark.md#long-context-comparison-on-one-rtx-3090)
-  on an RTX 3090.
+  for Unsloth UD-Q4_K_M and UD-IQ4_XS GGUF. The eager Q8 128K and 256K
+  variants are recommended with at least 40 GiB available host RAM on a
+  matching GPU. The 256K profile completed a
+  [long-context benchmark](benchmark.md#qwen4-host-memory-residency) on an
+  RTX 3090; lazy variants remain available for explicit import.
 
 ## Preparing runtime images and gated weights
 

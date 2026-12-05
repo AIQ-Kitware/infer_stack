@@ -1767,12 +1767,23 @@ class ComposeBackend(ConvergeScaffold):
             'p=json.load(r); '
             'print(json.dumps({"chat_template_caps":p.get("chat_template_caps")}))'
         )
+        from .._log import logger
         try:
             raw = self.run([*self.compose_argv(), 'exec', '-T', LITELLM_SERVICE,
                             'python', '-c', script, url], timeout=5)
-            return llama_cpp_efforts(json.loads(raw))
-        except Exception:  # capability discovery must never gate readiness
+            levels = llama_cpp_efforts(json.loads(raw))
+        except Exception as ex:  # capability discovery must never gate readiness
+            logger.warning('Reasoning discovery for {} could not read /props ({}); '
+                           'keeping cached or declared metadata', service, type(ex).__name__)
             return None
+        if levels is None:
+            logger.warning('Reasoning discovery for {}: /props has no usable '
+                           'effort metadata; keeping cached or declared metadata', service)
+        elif not levels:
+            logger.info('Reasoning discovery for {}: no distinct effort levels reported', service)
+        else:
+            logger.info('Reasoning discovery for {}: {}', service, ', '.join(levels))
+        return levels
 
     def discover_reasoning_efforts(self, deployments: list[Deployment]) -> dict[str, tuple[str, ...]]:
         """Collect changed observations; no writes, no inference, no render.
@@ -1796,7 +1807,11 @@ class ComposeBackend(ConvergeScaffold):
         for d in candidates:
             unit = residency.unique_unit(d.id)
             expected = openai_service_name(d, unique=self.dynamic_routing)
-            if d.compat_key in seen or unit is None or unit.service != expected:
+            if d.compat_key in seen:
+                continue
+            if unit is None or unit.service != expected:
+                from .._log import logger
+                logger.debug('Reasoning discovery skipped for {}: no unique expected engine service', expected)
                 continue
             seen.add(d.compat_key)
             levels = self._probe_llama_cpp_efforts(d)

@@ -10,7 +10,10 @@ The native BF16 profile served requests through infer-stack on one RTX PRO
 | `qwen4-35b-a3b` | Official BF16 checkpoint, native vLLM | One 96-GiB NVIDIA GPU, SM90 through SM120 | 131072 |
 | `qwen4-35b-a3b-unsloth-q4` | Unsloth UD-Q4_K_M, llama.cpp CUDA | One 32-GiB or larger NVIDIA GPU, Ampere or newer | 8192 |
 | `qwen4-35b-a3b-unsloth-iq4-xs` | Unsloth UD-IQ4_XS, llama.cpp CUDA | One 24-GiB or larger NVIDIA GPU, Ampere or newer | 131072 |
-| `qwen4-35b-a3b-unsloth-iq4-xs-256k` | Same UD-IQ4_XS with `q8_0` K/V cache, llama.cpp CUDA | One 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-128k-q8` | UD-IQ4_XS, lazy, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer | 131072 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-256k` | UD-IQ4_XS, lazy, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-128k-q8-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 131072 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-256k-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 262144 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
 The profiles currently require Compose: the native profile needs a per-endpoint
@@ -40,9 +43,13 @@ kernels can take time. Acquisition uses the usual GPU placement and generation
 readiness path. Release its printed lease ID when finished, or use `infer-stack
 run --endpoint NAME --timeout 7200 --ttl 8h -- COMMAND` for a command-scoped lease.
 
-Native BF16 is included in normal suggestions on matching hardware. Each GGUF
-profile is opt-in through import, `catalog suggest --include NAME`, or `--all`.
-On unmatched hardware, import retains the proposed settings and warns;
+Native BF16 and the two eager IQ4_XS Q8 variants appear in normal suggestions
+on matching hardware. The eager variants require a snapshot of at least 40 GiB
+of available host RAM for automatic recommendation. This is conservative
+headroom, not a measured minimum, allocation, or acquisition guarantee. The
+lazy IQ4_XS profiles and Q4_K_M profile remain opt-in. On unmatched hardware
+(including unknown or insufficient host RAM), explicit import retains the
+proposed settings and warns;
 it does not lower the placement requirement. Browse/import and edit deliberately
 for different contexts, quantizations or CPU offload settings.
 
@@ -91,8 +98,8 @@ UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf  11,520,258,240 bytes
 The first shard's revision-pinned `--model-url` makes llama.cpp resolve both
 parts from that same revision. The second shard contains
 `per_layer_token_embd.weight`, the n-gram table, which the pinned runtime
-loads lazily. Allow host memory/page-cache headroom beyond that table; the
-profile does not promise acceptable performance under RAM pressure. The
+can load lazily or eagerly. Allow host memory/page-cache headroom beyond that
+table; neither mode promises acceptable performance under RAM pressure. The
 persisted `/models` cache is isolated by model revision.
 
 The image is llama.cpp v1.1.1, source revision
@@ -100,8 +107,11 @@ The image is llama.cpp v1.1.1, source revision
 `sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620`.
 The command uses the embedded Jinja chat template, one slot, an 8K context,
 GPU layers, no image projector and the publisher's thinking sampling settings.
-No reasoning-effort capability is advertised until llama.cpp's effort mapping
-has been checked with actual requests. The GGUF profiles declare
+The pinned llama.cpp source supports the OpenAI-compatible `reasoning_effort`
+field. The registry declares `none`, `low`, `high`, and `xhigh` for all Qwen4
+GGUF profiles, including eager variants. See [reasoning effort](reasoning-effort.md)
+for discovery and upgrading existing aliases; end-to-end forwarding on a live
+server should still be tested. The GGUF profiles declare
 `engine: llama.cpp` and run through Compose. Catalogs using the older
 `engine: vllm` spelling with the official llama.cpp image resolve as
 llama.cpp. Re-importing an original profile saves the current spelling.
@@ -184,6 +194,43 @@ For all Qwen4 profiles, the registry carries `weight_floor: false`, which become
 `placement.weight_floor: false` in the catalog. Otherwise a cached full-weight
 download would turn the host-resident n-gram table into an incorrect GPU-memory
 floor on later acquisitions. The explicit per-GPU VRAM requirement still applies.
+
+## Prefer the eager Q8 profiles with adequate host RAM
+
+The December 5 experiments established that host RAM pressure can dominate
+Qwen4 inference even when all generation succeeds and GPU VRAM is sufficient.
+On a 3090 connected at PCIe Gen3 x2 (Toothbrush), changing only the declared
+loading mode from lazy to eager while RAM was scarce did not improve throughput.
+With the same eager 128K recipe and much more available RAM, 8K fresh generation
+rose from 5.47 to 104.58 tok/s. The link remained Gen3 x2. On a second 3090 at
+Gen3 x16 (Namek), an eager 256K recipe produced 97.84 tok/s at 8K and 39.85 tok/s
+at a 216K target with ample RAM. The appended 222,188-token request started in
+0.83 s and streamed at 39.65 tok/s (34.93 tok/s end to end).
+
+Check available memory (not free memory or total installed memory) before
+acquisition, and leave room for VMs and other services:
+
+```bash
+free -h
+ep=qwen4-35b-a3b-unsloth-iq4-xs-256k-eager
+infer-stack catalog import "$ep"
+infer-stack benchmark run "$ep" --backend compose --allowed_gpus 0 \
+    --contexts 8192,221184 --generation_tokens 256 --repeats 1 \
+    --timeout 7200 --request_timeout 3600
+```
+
+The 128K eager variant uses `--load-mode mmap --lazy-mode off`, one slot,
+Flash Attention and Q8 K/V just like the 256K eager variant; it reserves less
+KV memory. Prefer it when 128K is sufficient. Eager mode is not memory locking:
+Linux can still evict mapped pages. The 40 GiB available-memory suggestion gate
+is a starting heuristic, not a tested lower bound. No aggregate host-RAM
+reservation is made, and memory availability can change after import.
+
+These profiles have not been tested for long-context task quality, for every
+GPU class, or with all memory pressure levels. The exact reproducibility
+conditions, earlier confounded runs and unresolved issues are recorded in
+[the benchmark journal](../dev/journals/gpt-6.2-qwen4-memory.md) and
+[the benchmark comparison](benchmark.md#qwen4-host-memory-residency).
 
 ## Validation scope
 

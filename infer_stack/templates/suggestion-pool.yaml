@@ -317,14 +317,16 @@ vllm_models:
       mounts:
         /models: qwen4-35b-a3b-unsloth/85a51187d937d87d799be9a10fa30732ee31432c/cache
 
-  # Opt-in 24 GiB profile. llama.cpp fits offload with a fixed context and
-  # reads the second shard's n-gram table lazily from the model cache.
+  # Single-3090 measured profiles. The lazy configurations remain available
+  # for explicit comparison; eager Q8 variants need host RAM headroom.
+  # See docs/qwen4.md and dev/journals/gpt-6.2-qwen4-memory.md.
   qwen4-35b-a3b-unsloth-iq4-xs:
     engine: llama.cpp
     hf_model_id: unsloth/Qwen4-35B-A3B-GGUF
     revision: 85a51187d937d87d799be9a10fa30732ee31432c
     served_model_name: qwen4-35b-a3b-unsloth-iq4-xs
     family: qwen4
+    suggestion_tier: frontier
     modalities: [text]
     reasoning_efforts: [none, low, high, xhigh]
     memory_class_gib: 24
@@ -334,6 +336,7 @@ vllm_models:
     context_window: 1048576
     default_hardware:
       min_compute_cap: 8.0
+      suggest_by_default: false
     defaults:
       image: ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620
       max_model_len: 131072
@@ -385,6 +388,66 @@ vllm_models:
             LLAMA_ARG_FLASH_ATTN: 'on'
             LLAMA_ARG_CACHE_TYPE_K: q8_0
             LLAMA_ARG_CACHE_TYPE_V: q8_0
+      128k-q8:
+        suggest_by_default: false
+        min_compute_cap: 8.0
+        profile_note: 128K Q8 KV, lazy n-gram loading; retained as an explicit comparison profile.
+        runtime:
+          max_model_len: 131072
+          env: &qwen4_iq4_xs_q8_env
+            LLAMA_ARG_FLASH_ATTN: 'on'
+            LLAMA_ARG_CACHE_TYPE_K: q8_0
+            LLAMA_ARG_CACHE_TYPE_V: q8_0
+      128k-q8-eager:
+        min_compute_cap: 8.0
+        min_host_available_gib: 40
+        profile_note: Eager host n-gram residency, Q8 KV; 105 tok/s at 8K on RTX 3090 Gen3 x2 with ample RAM. 40 GiB available is an advisory starting point, not a measured minimum.
+        runtime:
+          max_model_len: 131072
+          gpu_memory_utilization: 0.92
+          command: &qwen4_iq4_xs_eager_command
+            - --model-url
+            - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+            - --no-mmproj
+            - --host
+            - 0.0.0.0
+            - --port
+            - '{port}'
+            - --alias
+            - '{served_model_name}'
+            - --ctx-size
+            - '{max_model_len}'
+            - --parallel
+            - '1'
+            - --batch-size
+            - '512'
+            - --ubatch-size
+            - '256'
+            - --load-mode
+            - mmap
+            - --lazy-mode
+            - 'off'
+            - --fit
+            - 'on'
+            - --jinja
+            - --temp
+            - '1.0'
+            - --top-p
+            - '0.95'
+            - --top-k
+            - '20'
+            - --min-p
+            - '0.0'
+          env: *qwen4_iq4_xs_q8_env
+      256k-eager:
+        min_compute_cap: 8.0
+        min_host_available_gib: 40
+        profile_note: Eager host n-gram residency, Q8 KV; 98 tok/s at 8K and 40 tok/s at 216K on RTX 3090 Gen3 x16 with ample RAM. 40 GiB available is an advisory starting point, not a measured minimum.
+        runtime:
+          max_model_len: 262144
+          gpu_memory_utilization: 0.92
+          command: *qwen4_iq4_xs_eager_command
+          env: *qwen4_iq4_xs_q8_env
 
   # -- Qwen3.8-27B / HyperQwen -------------------------------------------
   # Qwen/Qwen3.8-27B has a 262K native window.  This entry starts from

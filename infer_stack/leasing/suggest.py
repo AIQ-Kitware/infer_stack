@@ -101,7 +101,8 @@ class SuggestionModel:
     requires_ampere: bool = False
     # Optional class constraints for the *default endpoint* only.  Supported
     # keys mirror variant gates: min/max compute capability, min/max per-GPU
-    # VRAM, and gpu_name_hints.  This lets a model source remain suggestible on
+    # VRAM, gpu_name_hints, min_host_available_gib, and suggest_by_default.
+    # This lets a model source remain suggestible on
     # (say) high-VRAM Turing while the normal default endpoint stays Ampere+.
     default_hardware: dict[str, Any] = field(default_factory=dict)
     defaults: dict[str, Any] = field(default_factory=dict)
@@ -446,8 +447,26 @@ def _host_gpus(
     return _default_host_gpus(model, gpus)
 
 
+def host_memory_fits(constraints: dict[str, Any], inventory: dict[str, Any]) -> bool:
+    """Optional recommendation gate, independent of GPU placement.
+
+    Unknown available memory (including GPU-only simulations and cluster
+    inventories) is not positive evidence of sufficient headroom. Explicit
+    browse/import still renders these profiles with an advisory warning.
+    """
+    minimum = constraints.get('min_host_available_gib')
+    if minimum is None:
+        return True
+    available = (inventory.get('host_memory') or {}).get('available_kib')
+    return isinstance(available, (int, float)) and available >= float(minimum) * 1024**2
+
+
 def fits_on(model: SuggestionModel, gpus: list[dict[str, Any]]) -> bool:
-    """True iff the default endpoint or at least one variant fits this host."""
+    """GPU fit of the default endpoint or at least one variant.
+
+    The catalog compiler separately checks advisory host-memory requirements
+    on individual profiles.
+    """
     if _default_host_gpus(model, gpus):
         return True
     return any(
@@ -640,7 +659,10 @@ def suggest_catalog(
             models[model.name]['revision'] = model.revision
 
         default_host = _default_host_gpus(model, gpus)
-        if default_host or include_unfitting:
+        show_default = (all_models or model.name in requested
+                        or model.default_hardware.get('suggest_by_default', True))
+        if show_default and (include_unfitting or (
+                default_host and host_memory_fits(model.default_hardware, inventory))):
             endpoint: dict[str, Any] = {'engine': model.engine, 'model': model.name}
             if model.protocol != 'chat':
                 endpoint['protocol'] = model.protocol
@@ -677,7 +699,7 @@ def suggest_catalog(
             if (not all_models and not variant.get('suggest_by_default', True)):
                 continue
             variant_host = _variant_host_gpus(model, variant, gpus)
-            if variant_host or include_unfitting:
+            if include_unfitting or (variant_host and host_memory_fits(variant, inventory)):
                 matching_variants.append((variant_name, variant, variant_host))
 
         for variant_name, variant, variant_host in matching_variants:

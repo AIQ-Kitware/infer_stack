@@ -92,6 +92,39 @@ by capability discovery. If publication is declined or fails, retry with
 `infer-stack apply`. Without LiteLLM, clients can inspect the engine's `/props`
 directly. vLLM, external endpoints, Ollama, and KubeAI are unchanged.
 
+### Existing Qwen4 aliases still reporting no thinking
+
+Registry updates are additive and do not edit local catalog entries, even if
+an alias has the same name as a new bundled profile. A profile cloned before
+reasoning support was declared may still be missing that field. After updating
+the serving host, `infer-stack apply` should probe an active undeclared
+llama.cpp endpoint and report discovered levels (or explain why the probe
+could not read usable metadata). Check the gateway before blaming the client:
+
+```bash
+alias=qwen4-35b-a3b-unsloth-iq4-xs-256k-eager
+url=$(infer-stack env OPENAI_BASE_URL)
+curl -fsS "${url%/}/model/info" \
+  -H "Authorization: Bearer $(infer-stack env LITELLM_MASTER_KEY)" |
+  python -c 'import json,sys; print([(r.get("model_name"), (r.get("model_info") or {}).get("supports_reasoning"), (r.get("model_info") or {}).get("reasoning_effort_levels")) for r in json.load(sys.stdin).get("data", []) if r.get("model_name") == sys.argv[1]])' "$alias"
+```
+
+The expected result has `supports_reasoning=True` and the Qwen4 effort list
+for an explicitly declared endpoint. A working gateway with a stale pi model
+list needs `/litellm-refresh` and reselecting the model. If discovery cannot
+establish levels, release the endpoint's own leases, then make the declaration
+explicit and reacquire normally:
+
+```bash
+infer-stack catalog endpoint edit "$alias" \
+    --set 'reasoning_efforts=[none, low, high, xhigh]'
+```
+
+Do not override template-specific levels for an arbitrary GGUF based on its
+name. The above explicit list is for the pinned Qwen4 recipe, not a fallback
+for unknown models. Live `/props`, LiteLLM and pi behavior require testing on
+the serving host; inspecting the registry alone is not proof of discovery.
+
 ## pi
 
 Install both pi packages in the client environment:
