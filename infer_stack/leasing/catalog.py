@@ -529,7 +529,8 @@ class Catalog:
                 )
             if 'reasoning_efforts' in ep.raw:
                 levels = ep.raw['reasoning_efforts']
-                allowed = {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'}
+                from .reasoning import EFFORT_LEVELS
+                allowed = EFFORT_LEVELS
                 if (ep.engine not in OPENAI_SERVER_ENGINES or ep.protocol != 'chat'
                     or not isinstance(levels, list) or not levels
                     or any(not isinstance(v, str) or v not in allowed for v in levels)

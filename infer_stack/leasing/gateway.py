@@ -38,6 +38,7 @@ from .naming import (
 from .residency import ENGINE_LABEL
 from .profile import ProfileMismatch
 from .routes import GatewayRoute, route_table
+from .reasoning import deployment_declared_efforts
 
 LITELLM_CONTAINER_PORT = 4000
 LITELLM_CONFIG_FILENAME = 'litellm_config.yaml'
@@ -79,7 +80,9 @@ ROUTE_RECONCILE_BOOTSTRAP_S = 180.0
 ROUTE_RECONCILE_STEADY_S = 20.0
 
 
-def compose_catalog_route(alias: str, request: Any) -> GatewayRoute | None:
+def compose_catalog_route(alias: str, request: Any, *,
+                          discovered_efforts: dict[str, tuple[str, ...]] | None = None,
+                          ) -> GatewayRoute | None:
     """Where a Compose front door sends a managed catalog endpoint: the
     engine service its served name determines (the same one every
     deployment of it gets without ``--dedicated``). An OpenAI-compatible route advertises
@@ -88,10 +91,14 @@ def compose_catalog_route(alias: str, request: Any) -> GatewayRoute | None:
     if request.engine in OPENAI_SERVER_ENGINES:
         served = request.served.get('served_model_name') or alias
         service = openai_service_name_for(served, request.engine)
+        levels = tuple(request.served.get('reasoning_efforts') or ())
+        if (not levels and request.engine == 'llama.cpp'
+                and request.served.get('protocol', 'chat') == 'chat'):
+            levels = (discovered_efforts or {}).get(request.compat_key, ())
         return GatewayRoute(alias, 'openai', served,
                             f'http://{service}:{VLLM_CONTAINER_PORT}/v1',
                             max_input_tokens=effective_max_model_len(request.spec.get('runtime')),
-                            reasoning_efforts=tuple(request.served.get('reasoning_efforts') or ()))
+                            reasoning_efforts=levels)
     if request.engine == 'ollama':
         host = request.spec.get('host') or request.host
         tag = request.served.get('model') or alias
@@ -166,6 +173,7 @@ def catalog_routes(
 def deployment_routes(
     deployments: list[Deployment], assignments: dict[str, list[int]],
     *, dynamic: bool = False, catalog: Any = None,
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> list[GatewayRoute]:
     """One route per (placed deployment, served endpoint alias).
 
@@ -187,17 +195,10 @@ def deployment_routes(
             for endpoint in sorted(deployment.served):
                 context = deployment_route_max_input_tokens(
                     deployment, endpoint, catalog=catalog)
-                levels = tuple((deployment.served.get(endpoint) or {}).get(
-                    'reasoning_efforts') or ())
-                # On upgrade, a live deployment may predate the capability
-                # field. The published catalog is authoritative for that alias.
-                if catalog is not None and endpoint in (
-                    getattr(catalog, 'endpoints', None) or {}
-                ):
-                    try:
-                        levels = tuple(catalog.endpoints[endpoint].reasoning_efforts)
-                    except (AttributeError, KeyError):
-                        pass
+                levels = deployment_declared_efforts(deployment, endpoint, catalog)
+                if (not levels and deployment.engine == 'llama.cpp'
+                        and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
+                    levels = (discovered_efforts or {}).get(deployment.compat_key, ())
                 routes.append(GatewayRoute(
                     endpoint, 'openai', served, api_base, origin='deployment',
                     route_id=_route_id(deployment.id, endpoint) if dynamic else None,
@@ -244,6 +245,7 @@ def front_door_routes(
     registry: Sequence[GatewayRoute] = (),
     extra: Sequence[GatewayRoute] = (),
     extra_dynamic: Sequence[GatewayRoute] = (),
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[list[GatewayRoute], list[GatewayRoute]]:
     """``(static route table, dynamic routes)`` of a front door: one is empty.
 
@@ -255,12 +257,16 @@ def front_door_routes(
     if dynamic:
         by_id: dict[str | None, GatewayRoute] = {}
         for route in [*deployment_routes(
-                          deployments, assignments, dynamic=True, catalog=catalog),
+                          deployments, assignments, dynamic=True, catalog=catalog,
+                          discovered_efforts=discovered_efforts),
                       *catalog_routes(catalog, dynamic=True), *extra_dynamic]:
             by_id[route.route_id] = route
         return [], list(by_id.values())
-    return route_table(registry, catalog_routes(catalog),
-                       deployment_routes(deployments, assignments, catalog=catalog),
+    return route_table(registry, catalog_routes(
+                           catalog, managed=lambda alias, req: compose_catalog_route(
+                               alias, req, discovered_efforts=discovered_efforts)),
+                       deployment_routes(deployments, assignments, catalog=catalog,
+                                         discovered_efforts=discovered_efforts),
                        extra), []
 
 
@@ -279,6 +285,7 @@ def front_door_routes(
 def remembered_rows(
     deployments: list[Deployment], assignments: dict[str, list[int]], *,
     defined: set[str], extra: Sequence[GatewayRoute] = (),
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Registry rows for every placed deployment's alias, and every ``extra``
     route of a Model another backend runs, that ``defined`` (the published
@@ -303,7 +310,10 @@ def remembered_rows(
                 context = deployment_route_max_input_tokens(deployment, endpoint)
                 rows[endpoint] = {'engine': deployment.engine, 'served': served,
                                   'max_input_tokens': context}
-                levels = (deployment.served.get(endpoint) or {}).get('reasoning_efforts')
+                levels = deployment_declared_efforts(deployment, endpoint)
+                if (not levels and deployment.engine == 'llama.cpp'
+                        and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
+                    levels = (discovered_efforts or {}).get(deployment.compat_key, ())
                 if levels:
                     rows[endpoint]['reasoning_efforts'] = list(levels)
         elif deployment.engine == 'ollama':
@@ -1429,9 +1439,13 @@ class Gateway(ConvergeScaffold):
         # LiteLLM may derive a false/empty reasoning capability from its own
         # model map. Only infer-stack's positive per-endpoint declaration is
         # authoritative; don't churn an otherwise identical legacy route.
-        if not desired.get('allowed_openai_params'):
+        managed_reasoning = (
+            'reasoning_effort' in (current.get('allowed_openai_params') or ())
+            and bool(current.get('reasoning_effort_levels'))
+        )
+        if not desired.get('allowed_openai_params') and not managed_reasoning:
             current['allowed_openai_params'] = None
-        if not desired.get('reasoning_effort_levels'):
+        if not desired.get('reasoning_effort_levels') and not managed_reasoning:
             current['supports_reasoning'] = None
             current['reasoning_effort_levels'] = None
         return desired == current

@@ -50,6 +50,48 @@ Changes to reasoning effort between client turns **do not restart the engine**.
 The per-endpoint capability declaration is not a new vLLM launcher argument,
 so no extra vLLM compile-cache variant is created.
 
+## llama.cpp: automatic capability discovery
+
+For managed Compose `llama.cpp` chat endpoints, an undeclared effort list is
+learned from the running server's `GET /props` response after a waited acquire
+(or during `infer-stack apply` for an already-running leased deployment).
+The server reports `chat_template_caps.reasoning_effort_levels` and rejected
+levels. Infer-stack advertises only recognized, distinct reported levels and
+adds `none` as the server's disable-thinking switch when selectable effort
+is established. Older servers without this metadata, inaccessible or malformed
+responses, and unavailable probes do not prevent acquisition. A failed probe
+retains the last successful observation.
+
+Explicit catalog `reasoning_efforts` declarations take precedence. The bundled
+Qwen4 GGUF profiles (including their context variants) declare `[none, low,
+high, xhigh]`; existing catalogs do not need to be rewritten to discover their
+live capabilities. In particular, after upgrading infer-stack while a Qwen4
+endpoint is running, run `infer-stack apply` and `/litellm-refresh` in pi.
+If a server does not report usable levels, set the catalog field manually
+according to the template's documentation.
+
+Discovery uses the LiteLLM container's network to reach the specific managed
+engine's `/props`, with a bounded timeout and no new exposed port or generation
+request. Observations are cached in `llama_cpp_efforts.json` beside the rendered
+Compose project, keyed by serving compatibility (including the model, revision,
+image and structural launch configuration), not just an alias. They do not
+change the catalog, model identity, or GPU placement. Acquisition probes again
+so changed templates at an unchanged local path or image tag can be noticed.
+A successful observation with no distinct supported levels clears previous
+inferred levels; older/malformed responses do not. The cache is advisory:
+manual declarations are authoritative, and this feature does not infer effort
+from model names or discover arbitrary model metadata.
+
+A newly learned or changed capability is published using the normal locked
+reconciliation. Static routing may recreate LiteLLM once to publish the new
+metadata (briefly interrupting gateway requests); the model container stays
+running, and a waited acquire rechecks readiness. Dynamic routing updates the
+managed route through the admin API. No unchanged observation causes a
+republication. Pending operator-approved/staged publications are not promoted
+by capability discovery. If publication is declined or fails, retry with
+`infer-stack apply`. Without LiteLLM, clients can inspect the engine's `/props`
+directly. vLLM, external endpoints, Ollama, and KubeAI are unchanged.
+
 ## pi
 
 Install both pi packages in the client environment:

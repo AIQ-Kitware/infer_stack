@@ -70,6 +70,7 @@ from .launch import (
     env_string, fill, translate_legacy,
 )
 from .models import Deployment, is_reservation, served_name
+from .reasoning import deployment_declared_efforts, llama_cpp_efforts, parse_efforts
 from .naming import (  # noqa: F401  (public names re-exported for callers)
     OLLAMA_CONTAINER_PORT,
     VLLM_CONTAINER_PORT,
@@ -1734,6 +1735,81 @@ class ComposeBackend(ConvergeScaffold):
         except Exception:
             return ''
 
+    @property
+    def _effort_cache_path(self) -> Path:
+        return self.state_dir / 'llama_cpp_efforts.json'
+
+    def _discovered_efforts(self) -> dict[str, tuple[str, ...]]:
+        """Host-local cache keyed by serving compatibility, not public alias."""
+        try:
+            data = json.loads(self._effort_cache_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {key: levels for key, raw in data.items()
+                if (levels := parse_efforts(raw)) is not None}
+
+    def _probe_llama_cpp_efforts(self, deployment: Deployment) -> tuple[str, ...] | None:
+        """GET only the placed upstream's /props, with a bounded timeout.
+
+        Engines have no host ports behind LiteLLM. Use its Python interpreter
+        on the Compose network, not the gateway API (which has no /props).
+        Only the capability subobject leaves the container. Older servers,
+        access failures and malformed JSON are all unknown, not non-thinking.
+        """
+        service = openai_service_name(deployment, unique=self.dynamic_routing)
+        url = f'http://{service}:{VLLM_CONTAINER_PORT}/props'
+        script = (
+            'import json,sys,urllib.request; '
+            'opener=urllib.request.build_opener(urllib.request.ProxyHandler({})); '
+            'r=opener.open(sys.argv[1],timeout=2); '
+            'p=json.load(r); '
+            'print(json.dumps({"chat_template_caps":p.get("chat_template_caps")}))'
+        )
+        try:
+            raw = self.run([*self.compose_argv(), 'exec', '-T', LITELLM_SERVICE,
+                            'python', '-c', script, url], timeout=5)
+            return llama_cpp_efforts(json.loads(raw))
+        except Exception:  # capability discovery must never gate readiness
+            return None
+
+    def discover_reasoning_efforts(self, deployments: list[Deployment]) -> dict[str, tuple[str, ...]]:
+        """Collect changed observations; no writes, no inference, no render.
+
+        Called under the controller's global lock after readiness or manual
+        apply. Explicit per-alias declarations win; only probe an undeclared
+        chat alias of a uniquely resident llama.cpp deployment.
+        """
+        if not self.litellm or self.fronts_elsewhere:
+            return {}
+        candidates = [d for d in deployments if d.engine == 'llama.cpp' and any(
+            (payload or {}).get('protocol', 'chat') == 'chat'
+            and not deployment_declared_efforts(d, alias, self.catalog)
+            for alias, payload in d.served.items())]
+        if not candidates:
+            return {}
+        residency = self.residency()
+        cached = self._discovered_efforts()
+        changes = {}
+        seen = set()
+        for d in candidates:
+            unit = residency.unique_unit(d.id)
+            expected = openai_service_name(d, unique=self.dynamic_routing)
+            if d.compat_key in seen or unit is None or unit.service != expected:
+                continue
+            seen.add(d.compat_key)
+            levels = self._probe_llama_cpp_efforts(d)
+            if levels is not None and levels != cached.get(d.compat_key, ()):
+                changes[d.compat_key] = levels
+        return changes
+
+    def remember_reasoning_efforts(self, changes: dict[str, tuple[str, ...]]) -> None:
+        """Persist only changed observations before a normal publication."""
+        data = self._discovered_efforts()
+        data.update(changes)
+        self._atomic_write(self._effort_cache_path, json.dumps(data, sort_keys=True) + '\n')
+
     def _front_door_routes(
         self, desired: list[Deployment], assignments: dict[str, list[int]]
     ) -> tuple[list[GatewayRoute], list[GatewayRoute]]:
@@ -1746,7 +1822,8 @@ class ComposeBackend(ConvergeScaffold):
         return front_door_routes(
             desired, assignments, catalog=self.catalog, dynamic=self.dynamic_routing,
             registry=[] if self.dynamic_routing else self.gateway.registry_routes(),
-            extra=self.extra_routes, extra_dynamic=self.extra_dynamic_routes)
+            extra=self.extra_routes, extra_dynamic=self.extra_dynamic_routes,
+            discovered_efforts=self._discovered_efforts())
 
     def _remembered_rows(self, desired, assignments) -> dict[str, dict[str, Any]]:
         """The registry rows an approved static render adds: its routed
@@ -1756,7 +1833,8 @@ class ComposeBackend(ConvergeScaffold):
             return {}
         defined = set(getattr(self.catalog, 'endpoints', None) or {})
         return remembered_rows(desired, assignments, defined=defined,
-                               extra=self.extra_routes)
+                               extra=self.extra_routes,
+                               discovered_efforts=self._discovered_efforts())
 
     #: Routes from the owner of engines this project does not run (the kubeai
     #: backend, whose gateway this is): static and dynamic, both pointing at

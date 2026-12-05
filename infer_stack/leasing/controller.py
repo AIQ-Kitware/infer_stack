@@ -1538,9 +1538,60 @@ class Controller:
         try:
             if self.backend.recovery_profile is not None and self.ledger.profile() is None:
                 return self.publish_endpoints()
-            return self.reconcile(apply=True)
+            rec = self.reconcile(apply=True)
+            if not rec.publication_pending:
+                _, deployments = self.ledger.status(virtual_expiry=True)
+                self._refresh_reasoning_metadata(deployments, rec)
+            return rec
         finally:
             self._explicit_apply = False
+
+    def _refresh_reasoning_metadata(
+        self, deployments: Iterable[Deployment], rec: ReconcileResult,
+    ) -> bool:
+        """Best-effort discovery followed by the ordinary locked publication.
+
+        The initial acquire is already approved and ready. Never change an
+        unrelated staged/failed publication or the approved digest of one.
+        If discovery adds metadata, a static gateway may need one recreation;
+        dynamic routing updates the managed route through the normal admin API.
+        """
+        discover = getattr(self.backend, 'discover_reasoning_efforts', None)
+        if discover is None:
+            return False
+        from .._log import logger
+        publishing = False
+        try:
+            with self._global_lock():
+                if self.ledger.publication_pending() is not None:
+                    return False
+                self._sync_profile(create=False)
+                # Re-read state: readiness is outside the global lock and a
+                # different process could have released/evicted the model.
+                fresh = [self.ledger.get_deployment(d.id) for d in deployments]
+                live = [d for d in fresh if d is not None and d.state == DeploymentState.LIVE
+                        and d.demand > 0]
+                changes = discover(live)
+                if not changes:
+                    return False
+                self._mark_pending(apply=True)
+                publishing = True
+                self.backend.remember_reasoning_efforts(changes)
+                update = self._publish()
+                # Keep the original acquire/apply's placement and transition
+                # information; discovery is a second, metadata-only publication.
+                rec.realized = sorted(set(rec.realized) | set(update.realized))
+                rec.torn_down = sorted(set(rec.torn_down) | set(update.torn_down))
+                rec.publication_pending = update.publication_pending
+                rec.runtime_applied = update.runtime_applied
+                rec.apply_detail = update.apply_detail
+                return True
+        except Exception as ex:
+            if publishing:
+                rec.publication_pending = True
+            logger.warning('Reasoning capability discovery/publication incomplete: {}; '
+                           'retry with infer-stack apply', ex)
+            return publishing
 
     # -- readiness ---------------------------------------------------------
 
@@ -2044,6 +2095,7 @@ class Controller:
         wait_result = None
         released_on_timeout = False
         if wait and apply:  # nothing to wait on when we only staged the render
+            deadline = self.clock() + timeout
             try:
                 wait_result = self.wait_ready(
                     deployments,
@@ -2051,6 +2103,14 @@ class Controller:
                     timeout=timeout,
                     interval=interval,
                 )
+                if (wait_result.ready and not rec.publication_pending
+                        and self._refresh_reasoning_metadata(deployments, rec)):
+                    # Static routing may have recreated the gateway. Do not
+                    # hand a client a lease based on the pre-refresh readiness.
+                    wait_result = self.wait_ready(
+                        deployments, endpoints=set(result.lease.endpoints),
+                        timeout=max(0.0, deadline - self.clock()), interval=interval,
+                    )
             except BaseException:
                 # Ctrl-C (or any SIGINT-driven KeyboardInterrupt, or a
                 # SystemExit) during the readiness wait used to leave the lease

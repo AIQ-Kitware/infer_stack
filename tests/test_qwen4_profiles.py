@@ -62,6 +62,7 @@ def test_gguf_is_opt_in_and_pins_split_weight_url_and_image():
     request = Catalog.from_dict(fragment).resolve_endpoint(GGUF).to_request()
     runtime = request.spec['runtime']
     assert request.engine == 'llama.cpp'
+    assert request.served['reasoning_efforts'] == ['none', 'low', 'high', 'xhigh']
     assert request.spec['hf_model_id'] == 'unsloth/Qwen4-35B-A3B-GGUF'
     assert request.spec['placement']['weight_floor'] is False
     revision = request.spec['revision']
@@ -168,6 +169,7 @@ def test_3090_profile_routes_and_reports_the_llama_cpp_engine(alias, context):
     for route in (static, dynamic, remembered):
         assert _route_engine(route) == 'llama.cpp'
         assert route.max_input_tokens == context
+        assert route.reasoning_efforts == ('none', 'low', 'high', 'xhigh')
 
 
 def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):

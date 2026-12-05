@@ -2,6 +2,15 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Discover llama.cpp reasoning effort levels
+
+- Declare the native Qwen4 reasoning levels on both bundled GGUF profiles and
+  their inherited variants. For existing/custom Compose llama.cpp chat
+  endpoints without a declaration, learn the effort levels from the running
+  server's `/props`, cache them by serving configuration, and publish through
+  the normal LiteLLM route path. Failed probes are nonfatal; explicit catalog
+  declarations win. `infer-stack apply` refreshes already-leased models.
+
 ### Register endpoints from YAML
 
 - `catalog endpoint add NAME --yaml TEXT`, `--yaml -` (stdin), and
