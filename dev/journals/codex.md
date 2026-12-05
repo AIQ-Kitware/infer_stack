@@ -1012,3 +1012,18 @@ n-gram table make it a candidate for this card. The 31.5 GiB placement
 floor still applies to the registered UD-Q4_K_M profile. I recorded the
 successful BF16 generation on one RTX PRO 6000 and kept 3090 fit pending
 an actual load and generation test.
+
+## 2026-12-04 20:12:48 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user wants
+to test Qwen4 GGUF on a local 24 GB RTX 3090. Added an opt-in UD-IQ4_XS
+profile at 4K context with one slot. At the pinned llama.cpp revision,
+Qwen4 marks the n-gram tensor for lazy reads, and explicit mmap keeps
+those reads enabled. Automatic fitting can adjust offload to available
+VRAM. Explicit GPU layer counts and tensor overrides would constrain
+that fallback. The registry keeps the existing UD-Q4_K_M floor and
+uses 23.9 GiB total VRAM for the new profile's placement eligibility.
+
+The exact import and rendered Compose command passed with simulated
+Ampere hardware. The existing Qwen4 profile suite passed all five tests.
+Actual GPU memory use and latency remain to be measured on the workstation.

@@ -1,18 +1,19 @@
 # Qwen4-35B-A3B
 
-Two text-only profiles are available in **Browse models** and through exact
-registry import. Both use immutable model revisions and container image digests.
+Three text-only profiles are available in **Browse models** and through exact
+registry import. They use immutable model revisions and container image digests.
 The native BF16 profile served requests through infer-stack on one RTX PRO
-6000. The registered GGUF profile has offline validation.
+6000. The registered GGUF profiles have offline validation.
 
 | Endpoint | Runtime | Starting hardware | Context |
 |---|---|---|---:|
 | `qwen4-35b-a3b` | Official BF16 checkpoint, native vLLM | One 96-GiB NVIDIA GPU, SM90 through SM120 | 131072 |
 | `qwen4-35b-a3b-unsloth-q4` | Unsloth UD-Q4_K_M, llama.cpp CUDA | One 32-GiB or larger NVIDIA GPU, Ampere or newer | 8192 |
+| `qwen4-35b-a3b-unsloth-iq4-xs` | Unsloth UD-IQ4_XS, llama.cpp CUDA | One 24-GiB or larger NVIDIA GPU, Ampere or newer | 4096 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
-Both profiles currently require Compose: the native profile needs a per-endpoint
-vLLM image override, while the GGUF profile uses a custom container command.
+The profiles currently require Compose: the native profile needs a per-endpoint
+vLLM image override and the GGUF profiles use custom container commands.
 The current KubeAI backend cannot apply these runtime overrides.
 
 ## Use a profile
@@ -38,9 +39,9 @@ kernels can take time. Acquisition uses the usual GPU placement and generation
 readiness path. Release its printed lease ID when finished, or use `infer-stack
 run --endpoint NAME --timeout 7200 --ttl 8h -- COMMAND` for a command-scoped lease.
 
-Native BF16 is included in normal suggestions on matching hardware. GGUF remains
-opt-in through import, `catalog suggest --include qwen4-35b-a3b-unsloth-q4`, or
-`--all`. On unmatched hardware, import retains the proposed settings and warns;
+Native BF16 is included in normal suggestions on matching hardware. Each GGUF
+profile is opt-in through import, `catalog suggest --include NAME`, or `--all`.
+On unmatched hardware, import retains the proposed settings and warns;
 it does not lower the placement requirement. Browse/import and edit deliberately
 for different contexts, quantizations or CPU offload settings.
 
@@ -49,6 +50,7 @@ An offline preview requires no serving runtime, model download or GPU:
 ```bash
 infer-stack catalog import qwen4-35b-a3b --simulate-hardware 4x96@12.0 --dry-run
 infer-stack catalog import qwen4-35b-a3b-unsloth-q4 --simulate-hardware 1x32@8.6 --dry-run
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs --simulate-hardware 1x24@8.6 --dry-run
 ```
 
 ## Native vLLM
@@ -92,12 +94,6 @@ loads lazily. Allow host memory/page-cache headroom beyond that table; the
 profile does not promise acceptable performance under RAM pressure. The
 persisted `/models` cache is isolated by model revision.
 
-The registered GGUF profile requires at least 31.5 GiB of VRAM. On a 24 GB
-RTX 3090, [Unsloth's UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS)
-is a candidate for a separate short-context profile. Its main shard is
-19.1 GiB and its 10.7 GiB n-gram shard can be mapped from host storage by
-llama.cpp. Fit and generation on this GPU remain unverified.
-
 The image is llama.cpp v1.1.1, source revision
 `1579b02545274244eb159d204218d8dfab37baf0`, resolved from `server-cuda` to
 `sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620`.
@@ -107,7 +103,31 @@ No reasoning-effort capability is advertised until llama.cpp's effort mapping
 has been checked with actual requests. This is a llama.cpp server routed through
 the existing custom-launcher interface, not a native vLLM GGUF load.
 
-For both profiles, the registry carries `weight_floor: false`, which becomes
+### Test UD-IQ4_XS on a 24 GB GPU
+
+This profile uses the same pinned image and model revision. The main shard
+is 19.1 GiB and llama.cpp memory-maps the separate 10.7 GiB n-gram table
+from host storage. The profile starts with a 4K context and one slot, and
+lets llama.cpp fit GPU offload to available memory. Fit and generation on
+an RTX 3090 remain unverified. [Unsloth's split files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS)
+
+From an initialized local Compose setup, select an idle GPU index and run
+in tmux. The benchmark acquires the endpoint, generates replies at two
+prompt lengths, and releases the lease. Allow space for about 32 GB of
+weights plus the container image in the configured data directory.
+
+```bash
+ep=qwen4-35b-a3b-unsloth-iq4-xs
+gpu=0
+infer-stack catalog import "$ep" --backend compose
+infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
+    --contexts 512,2048 --generation-tokens 128 --repeats 2 --timeout 7200
+```
+
+The command prints the path to the report, which includes startup time,
+first-token latency and generation speed.
+
+For all three profiles, the registry carries `weight_floor: false`, which becomes
 `placement.weight_floor: false` in the catalog. Otherwise a cached full-weight
 download would turn the host-resident n-gram table into an incorrect GPU-memory
 floor on later acquisitions. The explicit per-GPU VRAM requirement still applies.
