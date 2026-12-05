@@ -1105,3 +1105,27 @@ suite run passed 1,386 tests with 22 skips and one terminal-color
 assertion failure. The assertion passed in the focused rerun with
 TERM=xterm-256color and NO_COLOR unset, which passed 108 tests with five
 skips. GPU serving was outside this offline verification.
+
+## 2026-12-04 21:53:04 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). A coding agent sent a
+roughly 23K-token request to the 4K Qwen4 IQ4_XS profile. The user needs
+a practical default for an RTX 3090 and wants to test past 200K. The
+4K window served the initial short benchmark. An independent run with
+the same quantization measured 22,582 MiB with a 133,120-token context
+and an F16 KV cache. Use 128K as the new starting window and leave
+the cache format and weights available for a like-for-like model test.
+
+The optional 256K variant keeps the pinned artifacts and cache path
+and uses Flash Attention with q8_0 K and V. The pinned llama.cpp
+source accepts these settings through its standard environment
+variables and retains an explicit context when fitting GPU offload.
+Catalog imports preserve user edits. The serving guide shows how to
+update an earlier import and measure long-request behavior separately
+from short decode speed.
+
+Both profiles imported and validated together on simulated 24 GiB
+Ampere hardware. The tests cover the rendered context, cache
+settings and gateway limit. The focused suite passed 187 tests with
+four skips. The new contexts have yet to be exercised live with the
+pinned image.

@@ -334,7 +334,7 @@ vllm_models:
       min_compute_cap: 8.0
     defaults:
       image: ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620
-      max_model_len: 4096
+      max_model_len: 131072
       command:
         - --model-url
         - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
@@ -372,6 +372,17 @@ vllm_models:
         LLAMA_CACHE: /models
       mounts:
         /models: qwen4-35b-a3b-unsloth/85a51187d937d87d799be9a10fa30732ee31432c/cache
+    endpoint_variants:
+      256k:
+        suggest_by_default: false
+        min_compute_cap: 8.0
+        profile_note: Experimental 256K context with an 8-bit KV cache. Check GPU fit and long-prompt speed on the serving host.
+        runtime:
+          max_model_len: 262144
+          env:
+            LLAMA_ARG_FLASH_ATTN: 'on'
+            LLAMA_ARG_CACHE_TYPE_K: q8_0
+            LLAMA_ARG_CACHE_TYPE_V: q8_0
 
   # -- Qwen3.8-27B / HyperQwen -------------------------------------------
   # Qwen/Qwen3.8-27B has a 262K native window.  This entry starts from

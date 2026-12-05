@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B
 
-Three text-only profiles are available in **Browse models** and through exact
+The text-only profiles are available in **Browse models** and through exact
 registry import. They use immutable model revisions and container image digests.
 The native BF16 profile served requests through infer-stack on one RTX PRO
 6000. The UD-IQ4_XS profile completed a short benchmark on one RTX 3090.
@@ -9,7 +9,8 @@ The native BF16 profile served requests through infer-stack on one RTX PRO
 |---|---|---|---:|
 | `qwen4-35b-a3b` | Official BF16 checkpoint, native vLLM | One 96-GiB NVIDIA GPU, SM90 through SM120 | 131072 |
 | `qwen4-35b-a3b-unsloth-q4` | Unsloth UD-Q4_K_M, llama.cpp CUDA | One 32-GiB or larger NVIDIA GPU, Ampere or newer | 8192 |
-| `qwen4-35b-a3b-unsloth-iq4-xs` | Unsloth UD-IQ4_XS, llama.cpp CUDA | One 24-GiB or larger NVIDIA GPU, Ampere or newer | 4096 |
+| `qwen4-35b-a3b-unsloth-iq4-xs` | Unsloth UD-IQ4_XS, llama.cpp CUDA | One 24-GiB or larger NVIDIA GPU, Ampere or newer | 131072 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-256k` | Same UD-IQ4_XS with `q8_0` K/V cache, llama.cpp CUDA | Experimental on one 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
 The profiles currently require Compose: the native profile needs a per-endpoint
@@ -110,8 +111,8 @@ Release any lease from the older launcher before reacquiring.
 
 This profile uses the same pinned image and model revision. The main shard
 is 19.1 GiB and llama.cpp memory-maps the separate 10.7 GiB n-gram table
-from host storage. The profile starts with a 4K context and one slot, and
-lets llama.cpp fit GPU offload to available memory. [Unsloth's split files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS)
+from host storage. The profile starts with a fixed 128K context and one slot.
+llama.cpp fits GPU offload to available memory. [Unsloth's split files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS)
 
 From an initialized local Compose setup, select an idle GPU index and run
 in tmux. The benchmark acquires the endpoint, generates replies at two
@@ -129,15 +130,50 @@ infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
 The command prints the path to the report, which includes startup time,
 first-token latency and generation speed.
 
-On one RTX 3090, all 12 trials completed across 512- and 2,048-token
-targets and a 128-token generation budget. Fresh requests took 7.9–11.9
-seconds to first streamed output and generated 4.6–4.8 tokens/s
-end to end across the two target medians. Exact repeats reached about
-94 tokens/s end to end in this run. Use the fresh measurements to
-estimate latency for distinct prompts. Longer generation and quality
-remain unmeasured by this sweep.
+For an existing import, use `infer-stack catalog edit` and set
+`runtime.max_model_len: 131072` for this endpoint. Release the old lease
+before acquiring the revised endpoint. Set the client context window to
+131072 and budget generation within that window.
 
-For all three profiles, the registry carries `weight_floor: false`, which becomes
+An independent llama.cpp run with the same quantization and an F16 KV cache
+on a 3090 reported 22,582 MiB allocated at a 133,120-token window. GPU memory
+use can vary with the build, launch settings, and other processes.
+[RTX 3090 memory measurements](https://ai.satyajit.si/articles/qwen4-35b-a3b#what-it-did-on-my-rtx-3090)
+
+To exercise the longer window on a local GPU, run the same benchmark at
+larger prompt targets with room for the benchmark’s appended suffix:
+
+```bash
+infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
+    --contexts 32768,114688 --generation_tokens 256 --repeats 1 \
+    --timeout 7200 --request_timeout 1800
+```
+
+The earlier 4K configuration completed all 12 trials on one RTX 3090 with
+512- and 2,048-token targets and a 128-token generation budget. Fresh requests
+took 7.9–11.9 seconds to first streamed output and generated 4.6–4.8 tokens/s
+end to end across the two target medians. Serving at the new 128K default still
+needs a live run with the pinned image.
+
+### Try a 256K context on a 24 GB GPU
+
+The opt-in variant uses the same weights and cache directory with one serving
+slot, Flash Attention, and an 8-bit K/V cache. Test it on an idle card. The
+larger window can increase offload to CPU and time to first output. GPU fit,
+throughput and long-context quality for this configuration remain unmeasured.
+
+```bash
+ep=qwen4-35b-a3b-unsloth-iq4-xs-256k
+infer-stack catalog import "$ep" --backend compose
+infer-stack benchmark run "$ep" --backend compose --allowed_gpus "$gpu" \
+    --contexts 32768,221184 --generation_tokens 256 --repeats 1 \
+    --timeout 7200 --request_timeout 3600
+```
+
+Once the long prompt succeeds, set the client to model ID
+`qwen4-35b-a3b-unsloth-iq4-xs-256k` and a total context window of 262144.
+
+For all Qwen4 profiles, the registry carries `weight_floor: false`, which becomes
 `placement.weight_floor: false` in the catalog. Otherwise a cached full-weight
 download would turn the host-resident n-gram table into an incorrect GPU-memory
 floor on later acquisitions. The explicit per-GPU VRAM requirement still applies.

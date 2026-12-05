@@ -1,9 +1,11 @@
 """Qwen4 registry entries render through the existing catalog/launcher paths."""
+import pytest
+
 from infer_stack.hardware import simulate_inventory
 from infer_stack.leasing import Catalog, render_compose
 from infer_stack.leasing.compose import vllm_service_dict
 from infer_stack.leasing.naming import openai_service_name
-from infer_stack.leasing.discovery import profile_choices
+from infer_stack.leasing.discovery import discovery_catalog, endpoint_fragment, profile_choices
 from infer_stack.leasing.models import Deployment, DeploymentState
 from infer_stack.leasing.suggest import suggest_catalog
 from infer_stack.profile_runtime import vllm_args
@@ -121,37 +123,54 @@ def test_weight_floor_passthrough_preserves_defaults_and_variant_overrides():
     assert fragment['endpoints']['offload-resident']['placement']['weight_floor'] is True
 
 
-def test_3090_profile_routes_and_reports_the_llama_cpp_engine():
+@pytest.mark.parametrize(('alias', 'context'), [(IQ4_XS, 131072), (IQ4_XS + '-256k', 262144)])
+def test_3090_profile_routes_and_reports_the_llama_cpp_engine(alias, context):
     from infer_stack.cli.commands_leasing import _route_engine
     from infer_stack.leasing.gateway import (
         catalog_routes, deployment_routes, registry_route, remembered_rows,
     )
     from infer_stack.leasing.provenance import endpoint_provenance
 
-    fragment = suggest_catalog(simulate_inventory('1x24@8.6'), include=[IQ4_XS])
-    assert fragment['endpoints'][IQ4_XS]['engine'] == 'llama.cpp'
+    discovered = discovery_catalog(simulate_inventory('1x24@8.6'))
+    fragment = endpoint_fragment(discovered, alias)
+    assert fragment['endpoints'][alias]['engine'] == 'llama.cpp'
     catalog = Catalog.from_dict(fragment)
-    endpoint = catalog.resolve_endpoint(IQ4_XS)
+    endpoint = catalog.resolve_endpoint(alias)
     req = endpoint.to_request()
     assert req.spec['engine'] == 'llama.cpp'
+    assert req.capacity['max_model_len'] == context
     assert endpoint_provenance(endpoint)['payload']['engine'] == 'llama.cpp'
     deployment = Deployment('grp-123456789', req.compat_key, req.engine,
                             req.sharing, req.capacity, req.spec,
-                            {IQ4_XS: req.served}, DeploymentState.LIVE, 0, 0)
+                            {alias: req.served}, DeploymentState.LIVE, 0, 0)
     assignments = {deployment.id: [0]}
-    static = next(route for route in catalog_routes(catalog) if route.alias == IQ4_XS)
+    rendered = render_compose([deployment], assignments,
+        images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
+        ports={'ollama': 11434}, state={})
+    service = rendered.compose['services'][f'llama-cpp-{alias}']
+    command = service['command']
+    assert command[command.index('--ctx-size')+1] == str(context)
+    env = service['environment']
+    assert env['LLAMA_CACHE'] == '/models'
+    if context == 262144:
+        assert env['LLAMA_ARG_FLASH_ATTN'] == 'on'
+        assert env['LLAMA_ARG_CACHE_TYPE_K'] == env['LLAMA_ARG_CACHE_TYPE_V'] == 'q8_0'
+    else:
+        assert 'LLAMA_ARG_CACHE_TYPE_K' not in env
+        assert 'LLAMA_ARG_CACHE_TYPE_V' not in env
+    static = next(route for route in catalog_routes(catalog) if route.alias == alias)
     dynamic = deployment_routes([deployment], assignments, dynamic=True)[0]
     rows = remembered_rows([deployment], assignments, defined=set())
-    remembered = registry_route(IQ4_XS, rows[IQ4_XS])
+    remembered = registry_route(alias, rows[alias])
 
-    assert static.api_base == remembered.api_base == f'http://llama-cpp-{IQ4_XS}:8000/v1'
+    assert static.api_base == remembered.api_base == f'http://llama-cpp-{alias}:8000/v1'
     assert dynamic.api_base == f'http://{openai_service_name(deployment, unique=True)}:8000/v1'
     for route in (static, dynamic, remembered):
         assert _route_engine(route) == 'llama.cpp'
-        assert route.max_input_tokens == 4096
+        assert route.max_input_tokens == context
 
 
-def test_import_upgrades_the_original_3090_catalog_without_changing_launch(tmp_path):
+def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):
     import yaml
 
     from infer_stack.cli.commands_catalog import CatalogImportCLI
