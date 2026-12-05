@@ -1001,3 +1001,14 @@ The focused discovery, Compose, placement, VRAM and reasoning suites passed
 hardware. Tests demonstrate placement with an artificial full-download floor
 without obtaining weights or starting a model. The serving guide records
 upstream requirements, immutable artifacts and the pending GPU acceptance.
+
+## 2026-12-04 19:08:23 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user asked
+whether Qwen4-35B-A3B can run on one RTX 3090. Both official vLLM checkpoints
+exceed 24 GB in GPU weights alone. Hugging Face's file listing reports a
+19.1 GiB main shard for Unsloth UD-IQ4_XS. A short context and a host-mapped
+n-gram table make it a candidate for this card. The 31.5 GiB placement
+floor still applies to the registered UD-Q4_K_M profile. I recorded the
+successful BF16 generation on one RTX PRO 6000 and kept 3090 fit pending
+an actual load and generation test.

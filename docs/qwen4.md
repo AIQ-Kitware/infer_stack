@@ -2,7 +2,8 @@
 
 Two text-only profiles are available in **Browse models** and through exact
 registry import. Both use immutable model revisions and container image digests.
-GPU generation has not yet been tested with infer-stack for either profile.
+The native BF16 profile served requests through infer-stack on one RTX PRO
+6000. The registered GGUF profile has offline validation.
 
 | Endpoint | Runtime | Starting hardware | Context |
 |---|---|---|---:|
@@ -90,6 +91,12 @@ parts from that same revision. The second shard contains
 loads lazily. Allow host memory/page-cache headroom beyond that table; the
 profile does not promise acceptable performance under RAM pressure. The
 persisted `/models` cache is isolated by model revision.
+
+The registered GGUF profile requires at least 31.5 GiB of VRAM. On a 24 GB
+RTX 3090, [Unsloth's UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/main/UD-IQ4_XS)
+is a candidate for a separate short-context profile. Its main shard is
+19.1 GiB and its 10.7 GiB n-gram shard can be mapped from host storage by
+llama.cpp. Fit and generation on this GPU remain unverified.
 
 The image is llama.cpp v1.1.1, source revision
 `1579b02545274244eb159d204218d8dfab37baf0`, resolved from `server-cuda` to
