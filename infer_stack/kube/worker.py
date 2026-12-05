@@ -202,7 +202,6 @@ def plan(manager: KubeManager, *, node: str, namespace: str, expected_gpus: int,
     result.update(profile_name=name, profile=profile, needs_profile=missing)
     if missing:
         result['actions'].insert(0, f'Add node profile {name} through the existing KubeAI Helm installer (preserve installed chart version/values)')
-    result['profile'] = profile
     return result
 
 

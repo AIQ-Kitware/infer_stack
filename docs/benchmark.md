@@ -49,6 +49,68 @@ model tokenizers, stopping behavior and speculative acceptance rates affect the
 comparison. This synthetic workload tests serving performance, not coding quality.
 Unsupported streaming/usage and request failures are observable in the ledger.
 
+## Long-context comparison on one RTX 3090
+
+A serial Compose sweep on one 24 GiB RTX 3090 at PCIe Gen3 ×16 compared
+Qwen4 UD-IQ4_XS with an 8-bit KV cache, Inkling 2 Mini Maya with DSpark, and
+HyperQwen Huge with DFlash2. All three completed 24 requests each using
+the synthetic code-review workload, with two repetitions per target and phase
+and 256 output tokens per request.
+
+Each cell shows median end-to-end tokens/s for a fresh prompt and an
+appended follow-up, in that order.
+
+| Target | Qwen4 IQ4_XS 256K | Inkling 2 Mini Maya Long | HyperQwen Huge |
+|---|---:|---:|---:|
+| 8K | 16.8 / 33.3 | 42.3 / 43.4 | 27.9 / 78.8 |
+| 32K | 11.6 / 42.7 | 14.9 / 14.5 | 7.7 / 44.3 |
+| 112K | 3.8 / 29.3 | 3.9 / 3.9 | 1.8 / 25.4 |
+| 216K | 2.1 / 26.1 | 1.7 / 1.7 | 0.7 / 14.2 |
+
+At the 216K target, fresh time to first output was 109.7 seconds for Qwen4,
+149.6 seconds for Inkling, and 332.9 seconds for HyperQwen Huge. Appended
+follow-ups reached first output in 0.84, 150.9, and 3.03 seconds respectively.
+Qwen4 and HyperQwen reported over 221,000 cached tokens on those follow-ups.
+Inkling reported zero and showed similar first-output times across all three
+phases. Sampled peak device memory across the sweep was 22.7–23.0 GiB.
+
+The base Qwen4 endpoint booted with a saved 4K context and skipped its eight
+trials. The follow-up sweep below measured it with the configured 128K window.
+
+Repeat the sweep with the three imported endpoint aliases and the selected GPU.
+
+```bash
+gpu=0
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-256k \
+    inkling-2-mini-maya-long qwen3.8-27b-dbirks-hyperqwen-huge \
+    --backend compose --allowed_gpus "$gpu" \
+    --contexts 8192,32768,114688,221184 --generation_tokens 256 --repeats 2 \
+    --timeout 7200 --request_timeout 3600
+```
+
+### Generation rate after first output
+
+A follow-up sweep on the same GPU tested Qwen4 with a 128K F16 KV cache and
+HyperQwen Long with MTP and a 150,000-token window. Both completed all 18
+requests with the same output budget and number of repetitions. The table
+combines the two sweeps. Each cell shows median stream tokens/s for a fresh
+prompt and an appended follow-up, in that order.
+
+| Target | Qwen4 128K F16 | Qwen4 256K Q8 | Inkling Maya Long | HyperQwen Long | HyperQwen Huge |
+|---|---:|---:|---:|---:|---:|
+| 8K | 34.0 / 44.9 | 28.5 / 36.3 | 119.2 / 135.7 | 60.2 / 61.6 | 100.6 / 108.5 |
+| 32K | 47.4 / 39.1 | 44.4 / 47.3 | 133.7 / 120.0 | 65.7 / 66.6 | 63.2 / 67.2 |
+| 112K | 41.2 / 49.2 | 25.3 / 32.0 | 95.1 / 93.8 | 62.9 / 59.8 | 30.4 / 31.5 |
+| 216K | — | 25.7 / 28.6 | 78.9 / 83.0 | — | 20.8 / 17.0 |
+
+At 112K, HyperQwen Long generated about twice as fast as Huge after first
+output. Its fresh time to first output was 144.6 seconds versus 132.7 for Huge.
+Inkling Maya had the highest stream rates at every target in these sweeps.
+Near 216K, Qwen4 256K started an appended response in 0.84 seconds, compared
+with 150.9 seconds for Inkling Maya. The stream rates use 256-token samples.
+Use a representative output budget, such as `--generation_tokens 4096`, to
+measure throughput over longer generations.
+
 ## Portable records and reports
 
 The default append-only JSONL file is
@@ -100,10 +162,10 @@ infer-stack benchmark report --run-id RUN_ID --output ./single-run
 The HTML opens with a comparison dashboard rather than the full trial table.
 Comparison groups share observed host, physical GPU identity and topology,
 workload settings, and infer-stack version; configurations within a group remain
-separate by serving provenance and image. It shows coverage and readiness,
-the largest two recorded target contexts, and metric-specific observed leaders
-at the largest target. Curves cover fresh stream rate and TTFT, extended-prefix
-end-to-end rate and TTFT, exact-prefix TTFT, and reported cached-token share.
+separate by serving provenance and image. It shows coverage and readiness, scorecards by prompt size, and metric-specific
+leaders at the largest target. Generation charts show fresh and appended stream
+rates. Request views show total elapsed time, TTFT, end-to-end throughput, and
+reported prefix reuse. Earlier observations without elapsed time show a gap.
 Context axes are categorical (target buckets); latency axes are logarithmic.
 Hover over points or scorecard cells for actual token counts. Missing or failed
 trials are gaps, not zeros, and the coverage table reports the largest successful

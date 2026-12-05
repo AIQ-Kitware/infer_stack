@@ -1,0 +1,10 @@
+# Generated slide artifacts and local build dependencies. Commit sources only.
+node_modules/
+build/
+*.pptx
+*.ppt
+*.pdf
+*.odp
+# Private demo connection files (prefer a temporary directory outside the repo).
+*.env
+__pycache__/

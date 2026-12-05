@@ -968,3 +968,241 @@ rendered Compose services on a simulated four-GPU SM120 host confirmed that the
 merge preserves the existing Inkling vLLM, DeepSeek and Nanbeige launch specs.
 The pinned Nanbeige profile has also completed live generation and tool calls
 on four SM120 GPUs.
+
+## 2026-12-01 13:45:05 -0500
+
+GPT-6 (Codex, runtime variant unavailable). Prepare the current development line
+for release and recover the lease creation display from 0d3fc34. The original
+patch targeted a retired local TUI. The remote dashboard now gets the same
+ledger timestamp through status and tolerates authorities on older releases.
+Renewal updates heartbeat while creation remains the ordering and display value.
+
+The request observation branch is still a design proposal. The lease change
+uses fields already stored by the ledger and requires no data migration.
+The targeted CLI and control suite passed 97 tests. The Python 3.14 suite
+passed 1,539 tests with 13 skips and one terminal color assertion failure.
+That assertion passed with a color-capable terminal environment.
+
+## 2026-12-03 14:28:30 -0500
+
+OpenAI GPT-6 (runtime variant undetermined). Add a single Make command for
+the infer-stack presentations. The existing npm PDF target already handles
+both slide builders and LibreOffice export, so the Makefile delegates to it.
+The install stamp depends on the manifest and lockfile, which keeps repeat
+builds offline and refreshes dependencies when either input changes.
+
+A clean build produced all six PowerPoints and PDFs. A repeat build worked
+offline, and Git ignored the generated output in both formats.
+
+## 2026-12-03 14:57:54 -0500
+
+OpenAI GPT-6 (runtime variant undetermined). Fix the current ty errors and
+set up a local Pyrefly check. kwconf infers Value types from their defaults,
+so a required string field should have a string annotation and omit the
+None default. Join and export still reject missing fields with kwconf 0.11
+and 0.12. The narrow Pyrefly overrides on namespace and values preserve
+intentional CLI names that shadow Config accessors.
+
+ty 1.1.0 and Pyrefly 1.5.2 with the existing mypy-compatible settings both
+report zero errors. Pyrefly's broader default preset reports 93 errors.
+Of 229 targeted tests, 228 passed and one TUI refresh test failed at
+teardown. The refresh test passed in isolated reruns before and after
+the change.
+
+## 2026-12-04 11:52:01 -0500
+
+GPT-6 (Codex); exact serving model/configuration unavailable. The user wants
+the official Qwen4-35B-A3B and Unsloth GGUF usable through the existing model
+discovery and acquisition paths. I updated the clean checkout to the current
+development branch and kept this model knowledge in registry data: a pinned
+Qwen4-enabled vLLM image with the new tokenizer and parser pair, and a pinned
+llama.cpp CUDA image using the exact split UD-Q4_K_M download. A revision-pinned
+model URL avoids implying that a catalog revision pins a mutable HF download.
+The inspected second-shard GGUF header confirms its n-gram table tensor.
+
+The main integration issue was memory accounting. These downloads contain a
+large host-resident table, so counting all cached weight bytes as GPU memory
+would make an initially fitting profile fail placement after download. The
+registry now passes through the catalog's existing weight-floor switch, while
+absent settings preserve every older profile's behavior. A variant can opt back
+into the heuristic. Explicit GPU floors still apply. This is a generic registry
+capability, not a model-name exception in placement or the controller.
+
+I chose conservative text-only profiles, fixed 128K/8K contexts and no MTP
+speculation. Native BF16 targets a 96-GiB SM90–SM120 GPU; GGUF remains opt-in
+at 32 GiB or larger. Host memory, first-download disk consumption and actual
+generation are unmeasured here. Both currently need Compose because KubeAI
+does not accept these runtime overrides. The GGUF endpoint does not advertise
+reasoning-effort levels before its API mapping is tested. The native endpoint
+uses the vLLM-documented `none`, rather than the model card's `off` spelling.
+
+The focused discovery, Compose, placement, VRAM and reasoning suites passed
+248 tests. Both exact imports passed offline CLI previews with simulated
+hardware. Tests demonstrate placement with an artificial full-download floor
+without obtaining weights or starting a model. The serving guide records
+upstream requirements, immutable artifacts and the pending GPU acceptance.
+
+## 2026-12-04 19:08:23 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user asked
+whether Qwen4-35B-A3B can run on one RTX 3090. Both official vLLM checkpoints
+exceed 24 GB in GPU weights alone. Hugging Face's file listing reports a
+19.1 GiB main shard for Unsloth UD-IQ4_XS. A short context and a host-mapped
+n-gram table make it a candidate for this card. The 31.5 GiB placement
+floor still applies to the registered UD-Q4_K_M profile. I recorded the
+successful BF16 generation on one RTX PRO 6000 and kept 3090 fit pending
+an actual load and generation test.
+
+## 2026-12-04 20:12:48 -0500
+
+Codex (GPT-6, exact weights and configuration unavailable). The user wants
+to test Qwen4 GGUF on a local 24 GB RTX 3090. Added an opt-in UD-IQ4_XS
+profile at 4K context with one slot. At the pinned llama.cpp revision,
+Qwen4 marks the n-gram tensor for lazy reads, and explicit mmap keeps
+those reads enabled. Automatic fitting can adjust offload to available
+VRAM. Explicit GPU layer counts and tensor overrides would constrain
+that fallback. The registry keeps the existing UD-Q4_K_M floor and
+uses 23.9 GiB total VRAM for the new profile's placement eligibility.
+
+The exact import and rendered Compose command passed with simulated
+Ampere hardware. The existing Qwen4 profile suite passed all five tests.
+Actual GPU memory use and latency remain to be measured on the workstation.
+
+## 2026-12-04 20:35:51 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user wants the
+Qwen4 profiles on dev/0.7.4 for ongoing development. The feature branch
+also carries the native and larger GGUF profiles it builds on. The merge
+keeps both branches' journal entries in timestamp order. The CLI import
+preview on simulated 24 GiB Ampere hardware resolved the pinned IQ4_XS
+command and 4K context. The focused registry, placement, Compose and
+benchmark suites passed 213 tests with four skips.
+
+A user-run benchmark on an RTX 3090 completed all 12 short generation
+trials. The serving guide now records that result and the fresh-prompt
+rates. Exact repeats show much lower latency on this workload. The short
+sweep leaves throughput for long generation and output quality open.
+
+## 2026-12-04 21:00:28 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user wants
+endpoint configuration and benchmark reports to name the engine that
+actually runs the model. The existing llama.cpp profiles used the
+vLLM engine key to enter Compose's custom-launcher path. Giving
+llama.cpp its own engine value keeps the selected model artifact, engine
+and deployment backend distinct while sharing the local OpenAI-compatible
+server and routing code.
+
+Older catalogs with the official llama.cpp image and a custom command
+resolve to the explicit engine. Saving or re-importing those entries
+writes the new spelling. Old deployment records keep their existing
+service names so they can be released normally. Native vLLM keeps its
+existing identity. KubeAI continues to serve native vLLM profiles.
+
+The simulated 24 GiB import, catalog migration, static and dynamic
+routing, Compose rendering and benchmark report tests passed. A full
+suite run passed 1,386 tests with 22 skips and one terminal-color
+assertion failure. The assertion passed in the focused rerun with
+TERM=xterm-256color and NO_COLOR unset, which passed 108 tests with five
+skips. GPU serving was outside this offline verification.
+
+## 2026-12-04 21:53:04 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). A coding agent sent a
+roughly 23K-token request to the 4K Qwen4 IQ4_XS profile. The user needs
+a practical default for an RTX 3090 and wants to test past 200K. The
+4K window served the initial short benchmark. An independent run with
+the same quantization measured 22,582 MiB with a 133,120-token context
+and an F16 KV cache. Use 128K as the new starting window and leave
+the cache format and weights available for a like-for-like model test.
+
+The optional 256K variant keeps the pinned artifacts and cache path
+and uses Flash Attention with q8_0 K and V. The pinned llama.cpp
+source accepts these settings through its standard environment
+variables and retains an explicit context when fitting GPU offload.
+Catalog imports preserve user edits. The serving guide shows how to
+update an earlier import and measure long-request behavior separately
+from short decode speed.
+
+Both profiles imported and validated together on simulated 24 GiB
+Ampere hardware. The tests cover the rendered context, cache
+settings and gateway limit. The focused suite passed 187 tests with
+four skips. The new contexts have yet to be exercised live with the
+pinned image.
+
+## 2026-12-05 09:16:43 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The dashboard could
+not open a catalog containing `runtime.compose.init: true`. The Compose
+renderer already forwards that block. The allowlist change in f99c7f7
+had stayed on its feature branch, so the same catalog passed the
+benchmark checkout and failed in the dashboard checkout.
+
+Ported just the allowlist change to dev/0.7.4 and tested that the
+declared setting reaches the engine service. The local serving catalog
+validated, and the focused catalog, Compose, profile and dashboard
+suite passed 158 tests with five skips.
+
+## 2026-12-05 09:38:56 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied a live
+bench report for the 256K Qwen4 IQ4_XS variant. Its serving fingerprint
+matches the registered 262144-token q8_0 configuration. The RTX 3090
+completed all six trials at 112K and 216K prompt targets. Fresh ingestion
+took about 108 seconds at the larger target. A continuation of the same
+prefix reached first output in under a second. The serving guide records
+the new capacity and latency evidence. Task quality, exact GPU residency,
+and behavior on other hardware remain open.
+
+## 2026-12-05 10:03:46 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user needs to
+change an endpoint's context in one command and get actionable feedback
+if it is in use. The endpoint editor merges selected fields through the
+existing catalog writer. It opens the same local ledger as acquisition
+and holds its transaction across the lease check and catalog write.
+A blocking lease prints the corresponding release-and-evict command,
+including any explicit configuration or ledger paths. A preview uses
+the existing dry-run writer.
+
+Tests cover active and expired leases, an alias on a shared deployment,
+and a partial edit that preserves adjacent runtime fields. The CLI also
+updated a temporary 4K catalog to 128K through the normal command path.
+The catalog, leasing, profile and rendering tests passed 195 tests.
+
+## 2026-12-05 11:19:27 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied
+the completed same-GPU long-context comparison for the serving guide.
+The report has 72 successes across three profiles and eight skips from
+the base Qwen4 endpoint. Its configuration fingerprint matches the
+older 4K catalog entry, so those skips leave the 128K F16 profile
+unmeasured. HyperQwen Huge completed all four lengths. The separate
+Long profile was outside this run.
+
+The comparison uses API-reported prompt and output counts and two
+repetitions of the same synthetic workload on one RTX 3090. At the
+longest target Qwen4 had the shortest first-output times on both
+fresh and appended requests. Inkling's faster fresh stream rate did
+not recover its prefill time. HyperQwen reused most of the appended
+prefix, while fresh prefill took substantially longer at the largest
+target. The guide retains the per-phase medians so these serving
+measurements can inform interactive use without inferring task quality.
+
+## 2026-12-05 11:41:46 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied
+the same-GPU follow-up with the Qwen4 128K F16 and HyperQwen Long profiles.
+Both completed 18 requests. At the 112K prompt target, HyperQwen Long
+streamed about twice as fast as Huge, with similar fresh latency to
+first output. The guide records generation rates across both sweeps.
+All requests used 256 output tokens, so extended generation remains
+a separate measurement.
+
+The dashboard now shows stream rate for both fresh and appended prompts
+and displays median total request time from existing ledger observations.
+Shorter targets have their own expandable scorecards. This lets a reader
+compare lengthy generation, waiting for the first output, and reuse of a
+conversation prefix using the same observations. No collection or ledger
+format changes were needed. The benchmark suite passed 14 tests, and
+both captured summaries rendered together with the revised dashboard.

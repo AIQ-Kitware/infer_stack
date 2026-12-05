@@ -69,7 +69,8 @@ class KubeNodeTestCLI(_PathOverridesMixin):
     expected_gpus = kw.Value(None, type=int, help='Exact number of GPUs expected on the selected worker (e.g. 1, 2, or 4).')
     serve_gpus = kw.Value(1, type=int, help='GPUs actually used for a tensor-parallel serving generation; model architecture must support this TP size.')
     kubeconfig = kw.Value(None, type=str, help='Explicit admin kubeconfig; otherwise the selected context.')
-    namespace = kw.Value('kubeai', type=str, help='Namespace containing the existing KubeAI installation.')
+    # kwconf supports fields that shadow the inherited namespace property.
+    namespace = kw.Value('kubeai', type=str, help='Namespace containing the existing KubeAI installation.')  # pyrefly: ignore[bad-override]
     release = kw.Value('kubeai', type=str, help='Existing KubeAI Helm release.')
     resource_profile = kw.Value(None, type=str, help='Optional installed one-GPU base profile to constrain to this node.')
     base_url = kw.Value(None, type=str, help='Direct KubeAI OpenAI URL; default: temporary loopback service forwarding.')
@@ -185,8 +186,8 @@ class K3sExportCLI(kw.Config):
     """
 
     __command__ = 'export'
-    server = kw.Value(None, type=str, required=True, help='Reachable HTTPS server URL as workers should use it.')
-    directory = kw.Value(None, type=str, required=True, help='Private destination directory for token/kubeconfig/manifest.')
+    server: str = kw.Value(type=str, required=True, help='Reachable HTTPS server URL as workers should use it.')
+    directory: str = kw.Value(type=str, required=True, help='Private destination directory for token/kubeconfig/manifest.')
     apply = kw.Value(False, isflag=True, alias=['yes'], help='Authorize writing/refreshing the private join bundle.')
     dry_run = kw.Value(False, isflag=True, alias=['plan'], help='Only display paths; never read/write credentials.')
 

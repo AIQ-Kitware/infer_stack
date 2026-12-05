@@ -318,8 +318,10 @@ class _ProfileBrowser(ModalScreen):
 
     def __init__(self, choices: list[dict], existing: dict):
         super().__init__()
+        from .leasing.catalog_edit import canonicalize_catalog_source
+
         self.choices = choices
-        self.existing = existing
+        self.existing = canonicalize_catalog_source(existing)
         self.visible_rows: list[dict] = []
         self._ready = False
 
@@ -328,7 +330,7 @@ class _ProfileBrowser(ModalScreen):
             yield Label('Browse known model profiles')
             yield Static('All known profiles, including hardware mismatches. '
                          'Fit is advisory; imports do not start or download anything.')
-            yield Input(placeholder='Search name, source, tier, fit, or modality…',
+            yield Input(placeholder='Search name, engine, source, tier, fit, or modality…',
                         id='profile-search')
             yield DataTable(id='profile-table', cursor_type='row', zebra_stripes=True)
             with VerticalScroll(id='profile-detail-scroll'):
@@ -373,7 +375,8 @@ class _ProfileBrowser(ModalScreen):
         for row in self.choices:
             state = self._state(row)
             haystack = ' '.join(str(row[k]) for k in (
-                'name', 'source', 'tier', 'modalities', 'image')).casefold() + ' ' + state.casefold()
+                'name', 'source', 'tier', 'modalities', 'image')).casefold()
+            haystack += ' ' + row.get('engine', '').casefold() + ' ' + state.casefold()
             fit = self._fit_label(row)
             haystack += ' ' + fit.casefold()
             if row['tier'] == 'frontier':
@@ -415,7 +418,7 @@ class _ProfileBrowser(ModalScreen):
         else:
             import yaml
 
-            detail = f'{row["source"]}  |  {row["modalities"]}'
+            detail = f'{row["source"]}  |  {row.get("engine", "vllm")}  |  {row["modalities"]}'
             detail += f'\nTarget: {row["requirements"]}'
             for warning in row['warnings']:
                 detail += f'\nWARNING: {warning}'
@@ -445,7 +448,7 @@ class _ProfileBrowser(ModalScreen):
         row = self._selected_row()
         if row and self._state(row) == 'Available':
             action = {'profile-import': 'import', 'profile-edit': 'edit',
-                      'profile-acquire': 'acquire'}.get(event.button.id)
+                      'profile-acquire': 'acquire'}.get(event.button.id or '')
             if action == 'import' or (action and row['backend_compatible']):
                 self.dismiss((row, action))
 
@@ -532,7 +535,13 @@ class _AddEndpointScreen(ModalScreen):
         super().__init__()
         self._models = models
         self._edit_name = name
-        self._entry = entry or {}
+        from .leasing.launch import VLLM, catalog_engine
+
+        self._entry = dict(entry or {})
+        engine = self._entry.get('engine', VLLM)
+        actual = catalog_engine(engine, self._entry.get('runtime') or {})
+        if actual != engine:
+            self._entry['engine'] = actual
         self._kubeai = kubeai
         self._gpus = sorted(
             (inventory or {}).get('gpus', []),
@@ -567,7 +576,7 @@ class _AddEndpointScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         import shlex
 
-        from .leasing.launch import env_string, translate_legacy
+        from .leasing.launch import LLAMA_CPP, env_string, translate_legacy
 
         editing = self._edit_name is not None
         rt = translate_legacy(self._entry.get('runtime') or {})
@@ -612,8 +621,12 @@ class _AddEndpointScreen(ModalScreen):
                     yield Input(value=cur_model or '', placeholder='model name',
                                 id='e-model-text')
                 yield Label('engine')
-                yield Select([('vllm', 'vllm')] if self._kubeai else [('vllm', 'vllm'), ('ollama', 'ollama')],
-                             value=cur_engine, allow_blank=False, id='e-engine')
+                engines = [('vLLM', 'vllm')]
+                if not self._kubeai:
+                    engines.extend([('llama.cpp', LLAMA_CPP), ('Ollama', 'ollama')])
+                elif cur_engine == LLAMA_CPP:
+                    engines.append(('llama.cpp (Compose only)', LLAMA_CPP))
+                yield Select(engines, value=cur_engine, allow_blank=False, id='e-engine')
                 with Vertical(id='vllm-opts'):
                     yield Label('tensor-parallel size  (GPUs per replica)')
                     yield Input(value=self._rt('tensor_parallel_size'),
@@ -658,16 +671,15 @@ class _AddEndpointScreen(ModalScreen):
                     yield Label('prefix caching')
                     yield Select([('default', ''), ('on', 'on'), ('off', 'off')],
                                  value=prefix_value, allow_blank=False, id='e-prefix')
-                    yield Label('extra vLLM args  (raw flags — dtype etc. go here)')
+                    yield Label('extra vLLM args  (raw flags — dtype etc. go here)', id='e-extra-label')
                     yield Input(value=extra_str,
                                 placeholder='--dtype=half --enforce-eager',
                                 id='e-extra')
                     if not self._kubeai:
-                        yield Label('container image  (blank = the default vLLM image)')
+                        yield Label('container image')
                         yield Input(value=str(rt.get('image') or ''),
                                     placeholder='e.g. vllm/vllm-openai:v0.25.1', id='e-image')
-                        yield Label('container command  (replaces `vllm serve MODEL …`; '
-                                    'blank = stock)')
+                        yield Label('container command  (arguments for the selected image)')
                         yield Input(value=command_str,
                                     placeholder="for an image with its own launcher, e.g. single",
                                     id='e-command')
@@ -710,8 +722,12 @@ class _AddEndpointScreen(ModalScreen):
             self._show_engine(engine)
 
     def _show_engine(self, engine: str) -> None:
+        from .leasing.launch import OPENAI_SERVER_ENGINES
+
         try:
-            self.query_one('#vllm-opts').display = engine == 'vllm'
+            self.query_one('#vllm-opts').display = engine in OPENAI_SERVER_ENGINES
+            self.query_one('#e-extra-label').display = engine == 'vllm'
+            self.query_one('#e-extra').display = engine == 'vllm'
             self.query_one('#ollama-opts').display = engine == 'ollama'
         except Exception:  # noqa: BLE001
             pass
@@ -783,13 +799,15 @@ class _AddEndpointScreen(ModalScreen):
             # does not expose (mounts/protocol/sharing/etc.).
             'base_entry': dict(self._entry),
         }
+        from .leasing.launch import OPENAI_SERVER_ENGINES
+
         try:
-            if engine == 'vllm':
+            if engine in OPENAI_SERVER_ENGINES:
                 tensor_parallel = self._num(self._v('e-tp'), int)
                 data_parallel = self._num(self._v('e-dp'), int)
                 placement = (
                     dict(self._entry.get('placement') or {})
-                    if self._entry.get('engine', 'vllm') == 'vllm' else {}
+                    if self._entry.get('engine', 'vllm') in OPENAI_SERVER_ENGINES else {}
                 )
                 indices = None if self._kubeai else self._parse_gpu_indices(self._v('e-gpu-pin'))
                 required = self._required_gpu_count(tensor_parallel, data_parallel)
@@ -832,7 +850,7 @@ class _AddEndpointScreen(ModalScreen):
                     'max_num_seqs': self._num(self._v('e-seqs'), int),
                     'prefix_caching': str(
                         self.query_one('#e-prefix', Select).value or ''),
-                    'extra_args': self._v('e-extra'),
+                    'extra_args': self._v('e-extra') if engine == 'vllm' else '',
                     'env': self._parse_env(self._v('e-env')),
                     'placement': placement,
                 })
@@ -3531,7 +3549,7 @@ class InferStackTUI(App):
         """
         import shlex
 
-        from .leasing.launch import translate_legacy
+        from .leasing.launch import OPENAI_SERVER_ENGINES, translate_legacy
 
         base = dict(result.get('base_entry') or {})
         if base.get('runtime'):
@@ -3545,7 +3563,7 @@ class InferStackTUI(App):
         runtime: dict[str, Any] = (
             dict(base.get('runtime') or {}) if old_engine == engine else {}
         )
-        if engine == 'vllm':
+        if engine in OPENAI_SERVER_ENGINES:
             entry.pop('host', None)
             keymap = {
                 'tensor_parallel': 'tensor_parallel_size',

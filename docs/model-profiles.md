@@ -69,8 +69,8 @@ list. Use the browser for the current registry.
   maya-inkling-mini` (see `infer-stack image list`). No manual Docker build is
   needed. Compose manages the
   engine through its custom launcher interface (no vLLM in the image). The
-  long profile has reached readiness on a 3090; performance and quality
-  depend on the workload. See [benchmarking](benchmark.md).
+  long profile completed a 3090 benchmark with prompts past 222,000 tokens.
+  See the [same-GPU comparison](benchmark.md#long-context-comparison-on-one-rtx-3090).
 
 - **Inkling 2 Mini via llama.cpp on a 24 GiB NVIDIA GPU:** an experimental text-only GGUF
   profile is available for Compose via `infer-stack catalog suggest --include
@@ -79,8 +79,7 @@ list. Use the browser for the current registry.
   llama.cpp server with an 8192-token context. The profile has not yet been
   validated on a 3090; available VRAM, context overhead, upstream image changes,
   and model support may affect startup. It downloads the weights on first use.
-  It is a custom OpenAI-compatible launcher under the vLLM catalog engine and
-  is intended for Compose, not KubeAI. Images are disabled in this profile.
+  The `llama.cpp` endpoint runs through Compose in text-only mode.
 
 - [Qwen3.8-Flash-Next on one RTX 3090](qwen38-flash-next-3090.md):
   `infer-stack catalog import qwen38-flash-next-3090` installs a bundled,
@@ -111,6 +110,11 @@ list. Use the browser for the current registry.
   configuration has passed generation readiness on four RTX PRO 6000 GPUs.
   A TP2/32K experimental configuration is also available. Neither targets a
   3090; both can be imported and edited from the registry on other hardware.
+
+- **[Qwen4-35B-A3B](qwen4.md):** native vLLM for official BF16 and llama.cpp
+  for Unsloth UD-Q4_K_M and UD-IQ4_XS GGUF. The UD-IQ4_XS 256K profile
+  completed a [long-context benchmark](benchmark.md#long-context-comparison-on-one-rtx-3090)
+  on an RTX 3090.
 
 ## Preparing runtime images and gated weights
 

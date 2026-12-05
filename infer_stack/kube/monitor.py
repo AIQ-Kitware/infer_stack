@@ -6,6 +6,7 @@ Helm inspection, host metrics, or API generation. The caller owns the cadence.
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from ..backends.kubeai import model_replica_counts
 from .manage import KubeManager
@@ -33,9 +34,11 @@ def gpu_request(pod: dict) -> int:
     return max(steady + sidecars, peak) + int((spec.get('overhead') or {}).get('nvidia.com/gpu', 0))
 
 
-def snapshot(manager: KubeManager, *, namespace: str, resources=('nodes', 'pods', 'models')) -> dict:
-    report = {'nodes': None, 'pods': None, 'models': None, 'errors': {},
-              'sampled_at': time.monotonic(), 'namespace': namespace}
+def snapshot(manager: KubeManager, *, namespace: str, resources=('nodes', 'pods', 'models')) -> dict[str, Any]:
+    report: dict[str, Any] = {
+        'nodes': None, 'pods': None, 'models': None, 'errors': {},
+        'sampled_at': time.monotonic(), 'namespace': namespace,
+    }
     for key, args in (
         ('nodes', ['get', 'nodes', '-o', 'json']),
         ('pods', ['get', 'pods', '-A', '-o', 'json']),

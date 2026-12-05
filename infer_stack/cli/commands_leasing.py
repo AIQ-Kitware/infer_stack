@@ -10,10 +10,8 @@ the models it needs, block until ready, and release after:
     infer-stack acquire qwen-coder      # standing service (no --ttl)
     infer-stack leases                  # status of leases + deployments
 
-Until the Compose/KubeAI backends land, the default ``--backend null`` is a
-dry-run: the ledger does all the real bookkeeping (coalescing, demand, TTL) but
-nothing is actually served. This lets the whole surface — including env-file
-emission and the ``run`` wrapper — be exercised end to end without docker.
+With ``--backend null``, the ledger tracks coalescing, demand and TTL without
+serving endpoints. This lets the leasing CLI exercise the ledger without Docker.
 """
 
 from __future__ import annotations
@@ -22,6 +20,7 @@ import json
 import os
 import shlex
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import kwconf as kw
@@ -338,22 +337,27 @@ def _make_backend(config, *, interactive: bool = False):
 
 def _open_controller(config, *, interactive: bool = False) -> Controller:
     from .._log import configure_logging
-    from ..paths import get_setting
 
     from .remote import server_url
     if getattr(config, '__command__', None) != 'server' and server_url(config):
         raise SystemExit('This verb does not yet support remote control; no local ledger was opened')
     configure_logging()  # narrate the leasing verbs (stderr); off the help path
+    ledger = _open_ledger(config)
+    return Controller(ledger, _make_backend(config, interactive=interactive))
+
+
+def _open_ledger(config) -> Ledger:
+    """Select the serving authority's store without initializing a backend."""
+    from ..paths import get_setting
+
     _apply_path_overrides(config)
-    ledger_path = config.ledger or str(default_ledger_path())
+    ledger_path = getattr(config, 'ledger', None) or str(default_ledger_path())
     dsn_file = getattr(config, 'postgres_dsn_file', None) or get_setting('postgres_dsn_file')
     if dsn_file:
         from ..control.http import private_text
         from ..leasing.postgres import PostgresStore
-        ledger = Ledger(PostgresStore(private_text(dsn_file)))
-    else:
-        ledger = Ledger(SqliteStore(ledger_path))
-    return Controller(ledger, _make_backend(config, interactive=interactive))
+        return Ledger(PostgresStore(private_text(dsn_file)))
+    return Ledger(SqliteStore(ledger_path))
 
 
 def _catalog_path(config) -> Path:
@@ -2206,6 +2210,13 @@ class RunCLI(_LeasingCommonMixin):
                 controller.release(result.lease.id)
 
 
+def _lease_created(timestamp: float) -> str:
+    """Render the original lease creation time in UTC."""
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime(
+        '%Y-%m-%dT%H:%M:%SZ'
+    )
+
+
 def _lease_ttl(le, now: float | None = None) -> str:
     """Time left on a lease, for a person: ``1h59m``, ``12m``, ``expired``.
 
@@ -2283,7 +2294,8 @@ def _print_leases_plain(leases, deployments, observed, assignments) -> None:
     for le in leases:
         print(
             f'  {le.id}  owner={le.owner}  state={le.state}  '
-            f'ttl={_lease_ttl(le)}  endpoints={",".join(le.endpoints) or "-"}'
+            f'ttl={_lease_ttl(le)}  created={_lease_created(le.created_at)}  '
+            f'endpoints={",".join(le.endpoints) or "-"}'
         )
     print('deployments:')
     if not deployments:
@@ -2319,12 +2331,14 @@ def _print_leases_rich(leases, deployments, observed, assignments, console) -> N
         lt.add_column('owner')
         lt.add_column('state')
         lt.add_column('ttl', style='dim')
+        lt.add_column('created (UTC)', style='dim', no_wrap=True)
         lt.add_column('endpoints', style='magenta', overflow='fold')
         for le in leases:
             lt.add_row(
                 le.id, le.owner,
                 Text(str(le.state), style=state_style(le.state)),
-                _lease_ttl(le), ','.join(le.endpoints) or '-',
+                _lease_ttl(le), _lease_created(le.created_at),
+                ','.join(le.endpoints) or '-',
             )
         console.print(lt)
 
@@ -2358,10 +2372,12 @@ def _print_leases_rich(leases, deployments, observed, assignments, console) -> N
 class LeasesCLI(_LeasingCommonMixin):
     """Show current leases and deployments (the leasing-model status).
 
-    Two tables. **leases** are who asked for what (id, owner, state, ttl,
-    endpoints). **deployments** are the actual deployments behind them — one deployment is
-    one model in one container (it may serve several endpoint aliases). For each
-    deployment:
+    The leases table shows each lease's original creation time in UTC, oldest
+    first. JSON also includes the last acquisition or renewal as
+    ``heartbeat_at``. Both JSON timestamps are Unix seconds.
+
+    The deployments table lists the models behind the leases. Each deployment
+    can serve several endpoint aliases.
 
     \b
       state    what the ledger *wants* — live / idle / stopped
@@ -2405,6 +2421,8 @@ class LeasesCLI(_LeasingCommonMixin):
                                 'owner': le.owner,
                                 'state': le.state,
                                 'endpoints': le.endpoints,
+                                'created_at': le.created_at,
+                                'heartbeat_at': le.heartbeat_at,
                                 'expires_at': le.expires_at,
                             }
                             for le in leases
@@ -2875,16 +2893,20 @@ def _live_endpoints(controller) -> set[str]:
 
 
 def _route_engine(route) -> str:
-    """The ``engine`` column ``routes list --json`` has always had: ``vllm``
-    or ``ollama`` for an engine this project runs, ``upstream`` for a
-    server it does not (a KubeAI cluster), ``external`` for an external
-    endpoint."""
-    from ..leasing.naming import VLLM_CONTAINER_PORT, vllm_service_name_for
+    """The serving engine of a managed route, or the kind of remote target."""
+    from urllib.parse import urlsplit
+
+    from ..leasing.launch import LLAMA_CPP
+    from ..leasing.naming import VLLM_CONTAINER_PORT, openai_service_name_for, vllm_service_name_for
 
     if route.kind == 'ollama':
         return 'ollama'
     if route.origin in ('external', 'upstream'):
         return route.origin
+    llama_host = openai_service_name_for(route.model, LLAMA_CPP)
+    host = urlsplit(route.api_base).hostname or ''
+    if host == llama_host or (route.origin == 'deployment' and host.startswith(f'{llama_host}-')):
+        return LLAMA_CPP
     ours = f'http://{vllm_service_name_for(route.model)}:{VLLM_CONTAINER_PORT}/v1'
     return 'vllm' if route.api_base == ours or route.origin == 'deployment' else 'upstream'
 

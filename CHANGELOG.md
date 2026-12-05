@@ -2,6 +2,11 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Show when a lease was created
+
+- `infer-stack leases` and the remote dashboard show lease creation times in
+  UTC. JSON status includes original creation and last heartbeat in Unix seconds.
+
 ### Preserve literal child arguments after `run --`
 
 - Split the child command before configuration parsing. Numeric-looking tokens
@@ -1196,7 +1201,10 @@ States the part that is not automatic: `$SLURM_JOB_GPUS` must be passed as
 including cards allocated to another job, and the failure surfaces later as a
 CUDA OOM in whichever job loses.
 
-## Version 0.7.3 - Unreleased
+## Version 0.7.4 - Unreleased
+
+
+## Version 0.7.3 - Released 2026-11-25
 
 
 ## Version 0.7.2 - Released 2026-10-07
