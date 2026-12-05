@@ -50,9 +50,8 @@ variants. The source revision is pinned to
 [`27daec5e608aa59dab45184e82a1f0611ea7c1aa`](https://github.com/alesha-pro/maya-inkling-mini/commit/27daec5e608aa59dab45184e82a1f0611ea7c1aa)
 in the bundled Dockerfile; the image tag identifies that revision and recipe.
 The build context ships in the Python distribution, including installed wheels.
-The default build uses CUDA 12.8 and sm_86. This is a fixed upstream revision,
-with readiness demonstrated on a 3090; the full performance/quality acceptance
-matrix is still outstanding. Base image and Python dependency
+The default build uses CUDA 12.8 and sm_86. The pinned revision has served
+long-context benchmark requests on an RTX 3090. Base image and Python dependency
 versions are not fully digest/lockfile pinned. Future recipe changes need a new
 image tag so that a cached image cannot silently mask the change.
 
@@ -142,9 +141,8 @@ variants separately if needed. The upstream project reports roughly 128 t/s
 plain short-context decode and up to 212 t/s with DSpark on edits, not a
 guarantee of that throughput for every coding prompt or context.
 
-The 262144-token profile reached server readiness on a real 3090 after the
-GGUF compatibility fix (operator report, 2026-11-25). That verifies startup,
-not expert residency, speed, tool calls, reasoning quality, or the other
-context profiles. The included regression tests cover catalog/launcher
-contracts without requiring CUDA. KubeAI remains unsupported for these
-custom launchers.
+The 262144-token profile completed all 24 synthetic requests on an RTX 3090,
+including prompts beyond 222,000 tokens. At the 216K target the median fresh
+stream estimate was 78.9 tokens/s and first output took 149.6 seconds.
+Tool-call quality and the other context profiles remain unmeasured in this
+sweep. The Maya launcher requires Compose. [Same-GPU comparison](benchmark.md#long-context-comparison-on-one-rtx-3090)

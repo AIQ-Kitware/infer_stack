@@ -1169,3 +1169,22 @@ Tests cover active and expired leases, an alias on a shared deployment,
 and a partial edit that preserves adjacent runtime fields. The CLI also
 updated a temporary 4K catalog to 128K through the normal command path.
 The catalog, leasing, profile and rendering tests passed 195 tests.
+
+## 2026-12-05 11:19:27 -0500
+
+Codex (GPT-6, exact runtime variant undetermined). The user supplied
+the completed same-GPU long-context comparison for the serving guide.
+The report has 72 successes across three profiles and eight skips from
+the base Qwen4 endpoint. Its configuration fingerprint matches the
+older 4K catalog entry, so those skips leave the 128K F16 profile
+unmeasured. HyperQwen Huge completed all four lengths. The separate
+Long profile was outside this run.
+
+The comparison uses API-reported prompt and output counts and two
+repetitions of the same synthetic workload on one RTX 3090. At the
+longest target Qwen4 had the shortest first-output times on both
+fresh and appended requests. Inkling's faster fresh stream rate did
+not recover its prefill time. HyperQwen reused most of the appended
+prefix, while fresh prefill took substantially longer at the largest
+target. The guide retains the per-phase medians so these serving
+measurements can inform interactive use without inferring task quality.

@@ -49,6 +49,46 @@ model tokenizers, stopping behavior and speculative acceptance rates affect the
 comparison. This synthetic workload tests serving performance, not coding quality.
 Unsupported streaming/usage and request failures are observable in the ledger.
 
+## Long-context comparison on one RTX 3090
+
+A serial Compose sweep on one 24 GiB RTX 3090 at PCIe Gen3 ×16 compared
+Qwen4 UD-IQ4_XS with an 8-bit KV cache, Inkling 2 Mini Maya with DSpark, and
+HyperQwen Huge with DFlash2. All three completed 24 requests each using
+the synthetic code-review workload, with two repetitions per target and phase
+and 256 output tokens per request.
+
+Each cell shows median end-to-end tokens/s for a fresh prompt and an
+appended follow-up, in that order.
+
+| Target | Qwen4 IQ4_XS 256K | Inkling 2 Mini Maya Long | HyperQwen Huge |
+|---|---:|---:|---:|
+| 8K | 16.8 / 33.3 | 42.3 / 43.4 | 27.9 / 78.8 |
+| 32K | 11.6 / 42.7 | 14.9 / 14.5 | 7.7 / 44.3 |
+| 112K | 3.8 / 29.3 | 3.9 / 3.9 | 1.8 / 25.4 |
+| 216K | 2.1 / 26.1 | 1.7 / 1.7 | 0.7 / 14.2 |
+
+At the 216K target, fresh time to first output was 109.7 seconds for Qwen4,
+149.6 seconds for Inkling, and 332.9 seconds for HyperQwen Huge. Appended
+follow-ups reached first output in 0.84, 150.9, and 3.03 seconds respectively.
+Qwen4 and HyperQwen reported over 221,000 cached tokens on those follow-ups.
+Inkling reported zero and showed similar first-output times across all three
+phases. Sampled peak device memory across the sweep was 22.7–23.0 GiB.
+
+The base Qwen4 endpoint booted with a saved 4K context and skipped all eight
+planned fresh trials before sending those prompts. The 128K F16 profile,
+HyperQwen Long, and task quality remain unmeasured in this comparison.
+
+Repeat the sweep with the three imported endpoint aliases and the selected GPU.
+
+```bash
+gpu=0
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-256k \
+    inkling-2-mini-maya-long qwen3.8-27b-dbirks-hyperqwen-huge \
+    --backend compose --allowed_gpus "$gpu" \
+    --contexts 8192,32768,114688,221184 --generation_tokens 256 --repeats 2 \
+    --timeout 7200 --request_timeout 3600
+```
+
 ## Portable records and reports
 
 The default append-only JSONL file is

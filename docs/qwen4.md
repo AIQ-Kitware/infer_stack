@@ -164,7 +164,9 @@ prompt took 108 seconds to first output and streamed 256 output tokens at
 an estimated 30.8 tokens/s. Appending to the preceding prompt reached first
 output in 0.86 seconds at 222,280 input tokens. The sweep used one repeat
 per prompt target and measured serving performance. Long-context task
-quality, peak VRAM, and offload distribution remain unmeasured in that run.
+quality and offload distribution remain open. A repeat sweep completed all
+24 Qwen4 requests with a sampled peak of 22.7 GiB and compared the profile
+with two other long-context endpoints. [Same-GPU comparison](benchmark.md#long-context-comparison-on-one-rtx-3090)
 
 ```bash
 ep=qwen4-35b-a3b-unsloth-iq4-xs-256k
