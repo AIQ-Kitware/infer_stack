@@ -17,8 +17,8 @@ polled while hidden:
   ports) and **Control** (Apply / Down) tabs, on either backend (collapsed by
   default; ``c`` toggles it).
 * **system** — live ``nvidia-smi`` GPUs + host CPU/mem (collapsed by default).
-* **api** — send a prompt to a *ready* model through the LiteLLM gateway
-  (collapsed by default).
+* **API** — send a diagnostic prompt to a *ready* model.
+* **Chat** — ephemeral multi-turn streaming conversations through LiteLLM.
 
 Responsiveness: refresh runs on a worker thread, only the visible tab / expanded
 pane's expensive data is polled, and docker's own ``up``/``down`` output is
@@ -94,9 +94,10 @@ NO_LOG_TARGET = object()
 # candidate that is an actual sentinel object rather than a bool.
 #: Title of the tab that shows what the TUI itself did, and its errors.
 APP_LOG_TAB_TITLE = 'TUI log'
-# The top-level tabs, in order: keys 1-5 and the command palette reach them.
+# The top-level tabs, in order: keys 1-6 and the command palette reach them.
 TOP_TABS = (('Dashboard', 'tab-dashboard'), ('API', 'tab-api'), ('TUI settings', 'tab-ui'),
-            ('Settings', 'tab-settings'), (APP_LOG_TAB_TITLE, 'tab-applog'))
+            ('Settings', 'tab-settings'), (APP_LOG_TAB_TITLE, 'tab-applog'),
+            ('Chat', 'tab-chat'))
 
 #: The docker log pane shows at most this many lines (RichLog ``max_lines``).
 LOG_PANE_LINES = 2000
@@ -1141,6 +1142,7 @@ class InferStackTUI(App):
         http: Any = None,
         exit_after_paint: bool = False,
         kube_manager: Any = None,
+        chat_transport: Any = None,
     ) -> None:
         super().__init__()
         #: Quit once the first frame is drawn (``tui --exit_after_paint``).
@@ -1192,6 +1194,7 @@ class InferStackTUI(App):
         self.catalog_path = Path(catalog_path).expanduser() if catalog_path else None
         self._catalog_seen = self._catalog_stamp()   # the catalog given is this one
         self._http = http
+        self._chat_transport = chat_transport
         self._proc_factory = proc_factory or self._default_proc_factory()
         self._endpoint_names: list[str] = []
         self._model_names: list[str] = []
@@ -1283,6 +1286,8 @@ class InferStackTUI(App):
                 yield Lazy(_Section(self._compose_settings, id='section-settings'))
             with TabPane(APP_LOG_TAB_TITLE, id='tab-applog'):
                 yield from self._compose_app_log()
+            with TabPane('Chat', id='tab-chat'):
+                yield Lazy(_Section(self._compose_chat, id='chat-container'))
         yield Static('', id='status')
         yield Static('', id='activity')
         yield Footer()
@@ -1425,6 +1430,10 @@ class InferStackTUI(App):
                     yield Static('', id='sysinfo')
                     yield DataTable(id='gpus', cursor_type='row',
                                     zebra_stripes=True)
+
+    def _compose_chat(self) -> ComposeResult:
+        from .tui_chat import ChatPane
+        yield ChatPane(transport=self._chat_transport)
 
     def _compose_api(self) -> ComposeResult:
         with Vertical(id='api'):
@@ -1914,6 +1923,14 @@ class InferStackTUI(App):
     def _sync_api_models(self, names: list[str]) -> None:
         """Select running Compose / replica-ready KubeAI endpoints; label proof."""
         self._api_models_wanted = names
+        self._ready_endpoints = names
+        try:
+            chat = self.query_one('#section-chat')
+        except NoMatches:
+            pass
+        else:
+            if chat.is_mounted:
+                chat.sync_models(names)
         if self._is_kube:
             self._update_kube_api_readiness(names)
         signature = (tuple(names), tuple(n in self._kube_verified for n in names) if self._is_kube else ())
@@ -1923,7 +1940,6 @@ class InferStackTUI(App):
             select = self.query_one('#api-model', Select)
         except NoMatches:
             return          # the API tab is not built yet; filled when it is
-        self._ready_endpoints = names
         self._api_select_signature = signature
         current = None if _select_is_blank(select.value) else select.value
         select.set_options([((n + (' (generation verified)' if n in self._kube_verified else
@@ -2839,6 +2855,14 @@ class InferStackTUI(App):
         # Only the docker sub-tabs gate polling; the top-level Dashboard/Settings
         # tabs fire this too — ignore those.
         if getattr(event.tabbed_content, 'id', None) == 'top':
+            if event.tabbed_content.active == 'tab-chat':
+                try:
+                    chat = self.query_one('#section-chat')
+                except NoMatches:
+                    pass  # lazy mount will initialize capabilities
+                else:
+                    if chat.is_mounted:
+                        chat.refresh_metadata()
             self.action_refresh()
             return
         if getattr(event.tabbed_content, 'id', None) != 'docker-tabs':

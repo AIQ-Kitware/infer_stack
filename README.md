@@ -89,7 +89,8 @@ model or a performance benchmark.
   URL `http://127.0.0.1:14042/v1`. Load the credentials from your trusted local
   `lease.env` file (it exports `OPENAI_BASE_URL` and `OPENAI_API_KEY`).
 - **Terminal UI:** run `infer-stack tui` to browse/import models, monitor GPUs,
-  edit endpoints, acquire/release leases, and view logs.
+  edit endpoints, acquire/release leases, view logs, and [chat with ready
+  models](docs/tui-chat.md) in the Chat tab.
 
 For example, send a chat request through the OpenAI-compatible API (with the
 normal LiteLLM gateway enabled and `curl` installed):

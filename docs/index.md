@@ -21,6 +21,7 @@ remains the complete flag reference.
 | Guide | Use it when… |
 | --- | --- |
 | [Catalog and custom endpoints](catalog.md) | Declaring models, endpoints, hosts, external services, placement and launchers |
+| [Terminal chat](tui-chat.md) | Interactive multi-turn chat with an acquired model, reasoning and usage statistics |
 | [Operations](operations.md) | Managing leases, running jobs, viewing logs, locating state and debugging |
 | [Compose](compose.md) | Setting up local inference, UI, API, proxy and persistent storage |
 | [Benchmarking](benchmark.md) | Measuring latency, throughput and cache reuse; combining ledgers across machines |

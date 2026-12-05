@@ -2600,3 +2600,164 @@ def test_tui_browse_import_unfitting_profile_and_edit_placement(tmp_path, monkey
     assert raw['endpoints'][name]['runtime']['tensor_parallel_size'] == 2
     leases, _ = controller.ledger.status()
     assert not leases
+
+
+def test_tui_chat_multi_turn_metadata_model_switch_and_reset():
+    """Chat shares ready aliases, not history, and sends only completed turns."""
+    import json
+
+    httpx = pytest.importorskip('httpx')
+    from textual.widgets import Select, TabbedContent
+    from infer_stack.tui import InferStackTUI
+    from infer_stack.tui_chat import ChatInput, ChatPane
+
+    controller, catalog = _ctx()
+    _front(controller.backend)
+    requests = []
+
+    def serve(request):
+        if request.url.path == '/model/info':
+            return httpx.Response(200, json={'data': [
+                {'model_name': 'qwen-coder', 'model_info': {
+                    'supports_reasoning': True,
+                    'reasoning_effort_levels': ['none', 'high'],
+                    'max_input_tokens': 131072}},
+                {'model_name': 'qwen-fast', 'model_info': {}},
+            ]})
+        body = json.loads(request.content)
+        requests.append(body)
+        assert request.url.path == '/v1/chat/completions'
+        assert request.headers['authorization'] == 'Bearer sk-test'
+        events = [
+            {'choices': [{'delta': {'reasoning_content': 'reasoning'}}]},
+            {'choices': [{'delta': {'content': 'answer **markdown**'}}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 9, 'completion_tokens': 4}},
+        ]
+        return httpx.Response(200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n')
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            chat_transport=httpx.MockTransport(serve))
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            app.query_one('#top', TabbedContent).active = 'tab-chat'
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            app._sync_api_models(['qwen-coder', 'qwen-fast'])
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            chat = app.query_one(ChatPane)
+            assert chat.model == 'qwen-coder'
+            assert chat._efforts() == ('none', 'high')
+            effort = chat.query_one('#chat-effort', Select)
+            effort.value = 'high'
+            await pilot.pause()
+            composer = chat.query_one(ChatInput)
+            composer.load_text('first\nline two')
+            chat.send()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert chat.sessions['qwen-coder'].turns[-1].status == 'complete'
+            assert chat.sessions['qwen-coder'].turns[-1].reasoning == 'reasoning'
+            composer.load_text('follow up')
+            chat.send()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert requests[-1]['messages'] == [
+                {'role': 'user', 'content': 'first\nline two'},
+                {'role': 'assistant', 'content': 'answer **markdown**'},
+                {'role': 'user', 'content': 'follow up'},
+            ]
+            assert requests[-1]['reasoning_effort'] == 'high'
+            model = chat.query_one('#chat-model', Select)
+            model.value = 'qwen-fast'
+            await pilot.pause()
+            assert chat.model == 'qwen-fast'
+            assert not chat.sessions['qwen-fast'].turns
+            assert chat.query_one('#chat-effort', Select).disabled
+            model.value = 'qwen-coder'
+            await pilot.pause()
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+            assert chat.query_one('#chat-effort', Select).value == 'high'
+            chat.send(retry=True)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+            assert requests[-1]['messages'] == requests[-2]['messages']
+            chat.new_chat()
+            await pilot.pause()
+            assert chat.sessions['qwen-coder'].turns == []
+            assert len(requests) == 3
+
+    _run(scenario)
+
+
+def test_tui_chat_stop_keeps_partial_but_does_not_replay_it():
+    import json
+
+    httpx = pytest.importorskip('httpx')
+    from textual.widgets import Button, TabbedContent
+    from infer_stack.tui import InferStackTUI
+    from infer_stack.tui_chat import ChatInput, ChatPane
+
+    controller, catalog = _ctx()
+    _front(controller.backend)
+    requests = []
+
+    async def scenario():
+        waiting = asyncio.Event()
+        closed = asyncio.Event()
+
+        class Slow(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                waiting.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        def serve(request):
+            if request.url.path == '/model/info':
+                return httpx.Response(200, json={'data': []})
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return httpx.Response(200, stream=Slow())
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n')
+
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            chat_transport=httpx.MockTransport(serve))
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            app.query_one('#top', TabbedContent).active = 'tab-chat'
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            app._sync_api_models(['qwen-coder'])
+            await pilot.pause()
+            chat = app.query_one(ChatPane)
+            composer = chat.query_one(ChatInput)
+            composer.load_text('cancel this')
+            chat.send()
+            await asyncio.wait_for(waiting.wait(), 5)
+            assert chat.query_one('#chat-send', Button).disabled
+            chat.stop()
+            await asyncio.wait_for(closed.wait(), 5)
+            await pilot.pause()
+            turn = chat.sessions['qwen-coder'].turns[-1]
+            assert turn.status == 'stopped' and turn.answer == 'partial'
+            assert not chat.query_one('#chat-send', Button).disabled
+            composer.load_text('new prompt')
+            chat.send()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert requests[-1]['messages'] == [{'role': 'user', 'content': 'new prompt'}]
+            # A released endpoint retains its transcript but refuses new sends.
+            app._sync_api_models([])
+            await pilot.pause()
+            assert chat.query_one('#chat-send', Button).disabled
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+
+    _run(scenario)

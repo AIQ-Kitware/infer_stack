@@ -2,6 +2,15 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Chat with ready endpoints in the TUI
+
+- Add a Chat tab with independent in-memory conversations, multiline input,
+  streaming text, Markdown answers, collapsible reasoning, cancellation,
+  regeneration, clipboard actions and reported token/cache/latency metrics.
+- Read native reasoning effort and context metadata from the gateway without
+  performing inference probes. Respect the existing ready endpoint selector;
+  chat does not acquire, release or otherwise change leases.
+
 ### Suggest Qwen4 eager profiles with host memory headroom
 
 - Add the measured Q8 128K and 256K eager profiles and an explicit lazy Q8
