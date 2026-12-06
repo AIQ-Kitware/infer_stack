@@ -210,6 +210,8 @@ class EndpointSpec:
     external: ExternalTarget | None = None
     #: The endpoint's mapping as written, for validating an external one.
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # Optional client completion ceiling; not part of runtime capacity.
+    max_output_tokens: int | None = None
 
 
 def _parse_sharing(value: Any) -> str:
@@ -460,6 +462,7 @@ class Catalog:
                     if isinstance(spec.get('reasoning_efforts'), (list, tuple)) else (),
                 placement=dict(spec.get('placement') or {}),
                 raw=dict(spec),
+                max_output_tokens=spec.get('max_output_tokens'),
             )
         bundles = {
             name: list(members or [])
@@ -527,6 +530,20 @@ class Catalog:
                 errors.append(
                     f"endpoint '{ep.name}' has unknown engine '{ep.engine}'"
                 )
+            if ep.max_output_tokens is not None:
+                limit = ep.max_output_tokens
+                window = effective_max_model_len(ep.runtime)
+                if (ep.engine not in OPENAI_SERVER_ENGINES
+                        or type(limit) is not int or limit <= 0):
+                    errors.append(
+                        f"endpoint '{ep.name}': max_output_tokens must be a positive "
+                        'integer on a managed OpenAI-compatible endpoint'
+                    )
+                elif type(window) is int and limit > window:
+                    errors.append(
+                        f"endpoint '{ep.name}': max_output_tokens ({limit}) exceeds "
+                        f'the context window ({window})'
+                    )
             if 'reasoning_efforts' in ep.raw:
                 levels = ep.raw['reasoning_efforts']
                 from .reasoning import EFFORT_LEVELS
@@ -704,6 +721,8 @@ class Catalog:
             # alias instead of re-deriving it from the deployment later.
             'max_input_tokens': effective_max_model_len(rt),
         }
+        if ep.max_output_tokens is not None:
+            served['max_output_tokens'] = ep.max_output_tokens
         if ep.reasoning_efforts:
             served['reasoning_efforts'] = list(ep.reasoning_efforts)
         return EndpointRequest(

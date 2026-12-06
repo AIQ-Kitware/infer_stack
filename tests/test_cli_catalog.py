@@ -674,3 +674,22 @@ def test_suggest_simulator_gives_a_gpu_free_first_run(tmp_path):
     cat = Catalog.load(cat_path(tmp_path))
     (request,) = cat.resolve_names(['mock-smol'])
     assert request.spec['runtime']['simulator']['kind'] == 'llm-d-sim'
+
+
+def test_endpoint_output_ceiling_add_edit_and_clear(tmp_path):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    EndpointAddCLI.main(argv=['e', '--model', 'm', '--max-model-len', '262144',
+                              '--max-output-tokens', '32768', *_opts(tmp_path)])
+    def resolved():
+        return Catalog.load(cat_path(tmp_path)).resolve_endpoint('e').to_request()
+    a = resolved()
+    assert a.served['max_output_tokens'] == 32768
+    args = ['e', *_opts(tmp_path), '--ledger', str(tmp_path / 'lease.db')]
+    EndpointEditCLI.main(argv=[*args, '--max-output-tokens', '65536'])
+    assert resolved().served['max_output_tokens'] == 65536
+    with pytest.raises(SystemExit, match='max_output_tokens'):
+        EndpointEditCLI.main(argv=[*args, '--max-output-tokens', '262145'])
+    EndpointEditCLI.main(argv=[*args, '--set', 'max_output_tokens=null'])
+    b = resolved()
+    assert 'max_output_tokens' not in b.served
+    assert a.spec == b.spec and a.compat_key == b.compat_key

@@ -98,7 +98,8 @@ def compose_catalog_route(alias: str, request: Any, *,
         return GatewayRoute(alias, 'openai', served,
                             f'http://{service}:{VLLM_CONTAINER_PORT}/v1',
                             max_input_tokens=effective_max_model_len(request.spec.get('runtime')),
-                            reasoning_efforts=levels)
+                            reasoning_efforts=levels,
+                            max_output_tokens=request.served.get('max_output_tokens'))
     if request.engine == 'ollama':
         host = request.spec.get('host') or request.host
         tag = request.served.get('model') or alias
@@ -133,6 +134,26 @@ def deployment_route_max_input_tokens(
         except Exception:  # noqa: BLE001 - route rendering must survive a bad catalog row
             pass
     return effective_max_model_len(deployment.spec.get('runtime'))
+
+
+def _output_limit(value: Any) -> int | None:
+    """Read optional metadata from a legacy or hand-edited persisted row."""
+    return value if type(value) is int and value > 0 else None
+
+
+def deployment_route_max_output_tokens(
+    deployment: Deployment, endpoint: str, *, catalog: Any = None,
+) -> int | None:
+    """Use the published alias policy, including removal of an override.
+
+    Unlike runtime capacity this field is metadata only. The current catalog
+    wins over the acquisition-time served payload, just as for declared
+    reasoning effort. Ad-hoc aliases retain their own persisted declaration.
+    """
+    if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
+        return _output_limit(catalog.endpoints[endpoint].max_output_tokens)
+    payload = deployment.served.get(endpoint) or {}
+    return _output_limit(payload.get('max_output_tokens'))
 
 
 def catalog_routes(
@@ -202,7 +223,9 @@ def deployment_routes(
                 routes.append(GatewayRoute(
                     endpoint, 'openai', served, api_base, origin='deployment',
                     route_id=_route_id(deployment.id, endpoint) if dynamic else None,
-                    max_input_tokens=context, reasoning_efforts=levels))
+                    max_input_tokens=context, reasoning_efforts=levels,
+                    max_output_tokens=deployment_route_max_output_tokens(
+                        deployment, endpoint, catalog=catalog)))
         elif deployment.engine == 'ollama':
             host = deployment.spec.get('host') or deployment.id
             service = (ollama_service_name(deployment) if dynamic
@@ -310,6 +333,9 @@ def remembered_rows(
                 context = deployment_route_max_input_tokens(deployment, endpoint)
                 rows[endpoint] = {'engine': deployment.engine, 'served': served,
                                   'max_input_tokens': context}
+                limit = deployment_route_max_output_tokens(deployment, endpoint)
+                if limit is not None:
+                    rows[endpoint]['max_output_tokens'] = limit
                 levels = deployment_declared_efforts(deployment, endpoint)
                 if (not levels and deployment.engine == 'llama.cpp'
                         and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
@@ -327,6 +353,8 @@ def remembered_rows(
                                    'api_base': route.api_base}
             if route.max_input_tokens is not None:
                 row['max_input_tokens'] = route.max_input_tokens
+            if route.max_output_tokens is not None:
+                row['max_output_tokens'] = route.max_output_tokens
             rows[route.alias] = row
     return {alias: row for alias, row in rows.items() if alias not in defined}
 
@@ -358,6 +386,7 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
             f'http://{openai_service_name_for(served, engine)}:{VLLM_CONTAINER_PORT}/v1',
             origin='registry',
             max_input_tokens=_remembered_context(row),
+            max_output_tokens=_output_limit(row.get('max_output_tokens')),
             reasoning_efforts=tuple(row.get('reasoning_efforts') or ()))
     if engine == 'ollama':
         host = row.get('host') or name
@@ -369,7 +398,8 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
         # A server this project does not run (a KubeAI cluster's gateway).
         return GatewayRoute(name, 'openai', row.get('served') or name,
                             str(row['api_base']), origin='registry',
-                            max_input_tokens=_remembered_context(row))
+                            max_input_tokens=_remembered_context(row),
+                            max_output_tokens=_output_limit(row.get('max_output_tokens')))
     return None
 
 
@@ -384,7 +414,8 @@ def registry_routes(registry: dict[str, Any] | None) -> list[GatewayRoute]:
 
 def upstream_route(deployment_id: str, endpoint: str, served: str,
                    api_base: str,
-                   max_input_tokens: int | None = None) -> GatewayRoute:
+                   max_input_tokens: int | None = None,
+                   max_output_tokens: int | None = None) -> GatewayRoute:
     """A dynamic route to a server this project does not run (a KubeAI Model),
     with the same deterministic id as a Compose engine's dynamic route.
 
@@ -394,7 +425,8 @@ def upstream_route(deployment_id: str, endpoint: str, served: str,
     """
     return GatewayRoute(endpoint, 'openai', served, api_base, origin='upstream',
                         route_id=_route_id(deployment_id, endpoint),
-                        max_input_tokens=max_input_tokens)
+                        max_input_tokens=max_input_tokens,
+                        max_output_tokens=max_output_tokens)
 
 
 def _dump_route_registry(registry: dict[str, Any]) -> str:
@@ -1416,6 +1448,8 @@ class Gateway(ConvergeScaffold):
             'allowed_openai_params': params.get('allowed_openai_params'),
             'key_env': info.get('infer_stack_key_env'),
             'max_input_tokens': info.get('max_input_tokens'),
+            'max_output_tokens': info.get('max_output_tokens'),
+            'infer_stack_max_output_tokens': info.get('infer_stack_max_output_tokens'),
             'supports_reasoning': info.get('supports_reasoning'),
             'reasoning_effort_levels': info.get('reasoning_effort_levels'),
         }
@@ -1436,6 +1470,11 @@ class Gateway(ConvergeScaffold):
         current = dict(current)
         if desired.get('max_input_tokens') is None:
             current['max_input_tokens'] = None
+        # Ignore synthesized output limits only when neither side owns an
+        # override. A removed managed override must reconcile, not linger.
+        if (desired.get('max_output_tokens') is None
+                and current.get('infer_stack_max_output_tokens') is None):
+            current['max_output_tokens'] = None
         # LiteLLM may derive a false/empty reasoning capability from its own
         # model map. Only infer-stack's positive per-endpoint declaration is
         # authoritative; don't churn an otherwise identical legacy route.

@@ -60,6 +60,15 @@ def _run(scenario):
     asyncio.run(scenario())
 
 
+def test_tui_chat_preserves_textual_message_pump_context():
+    """A private helper collision must fail before any app starts mounting."""
+    from textual.message_pump import MessagePump
+    from infer_stack.tui_chat import ChatPane
+
+    assert ChatPane._context is MessagePump._context
+    assert ChatPane()._context_limit() is None
+
+
 def test_tui_panes_list_catalog_leases_and_deployments():
     from textual.widgets import DataTable
 
@@ -2655,14 +2664,20 @@ def test_tui_chat_multi_turn_metadata_model_switch_and_reset():
             effort.value = 'high'
             await pilot.pause()
             composer = chat.query_one(ChatInput)
-            composer.load_text('first\nline two')
-            chat.send()
+            composer.focus()
+            composer.load_text('first')
+            composer.move_cursor((0, 5))
+            await pilot.press('enter', 'l', 'i', 'n', 'e', 'space', 't', 'w', 'o')
+            assert composer.text == 'first\nline two'
+            assert not requests  # Enter edits, never submits.
+            await pilot.press('ctrl+s')
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert chat.sessions['qwen-coder'].turns[-1].status == 'complete'
             assert chat.sessions['qwen-coder'].turns[-1].reasoning == 'reasoning'
+            assert composer.has_focus
             composer.load_text('follow up')
-            chat.send()
+            await pilot.press('f2')
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert requests[-1]['messages'] == [
@@ -2743,14 +2758,19 @@ def test_tui_chat_stop_keeps_partial_but_does_not_replay_it():
             chat.send()
             await asyncio.wait_for(waiting.wait(), 5)
             assert chat.query_one('#chat-send', Button).disabled
+            assert not composer.disabled
+            composer.focus()
+            composer.load_text('new prompt')
+            await pilot.press('ctrl+s')
+            assert len(requests) == 1  # A draft is not a concurrent request.
             chat.stop()
             await asyncio.wait_for(closed.wait(), 5)
             await pilot.pause()
             turn = chat.sessions['qwen-coder'].turns[-1]
             assert turn.status == 'stopped' and turn.answer == 'partial'
             assert not chat.query_one('#chat-send', Button).disabled
-            composer.load_text('new prompt')
-            chat.send()
+            assert composer.text == 'new prompt'
+            await pilot.press('ctrl+enter')
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert requests[-1]['messages'] == [{'role': 'user', 'content': 'new prompt'}]

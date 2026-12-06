@@ -2,6 +2,13 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Advertise explicit endpoint completion budgets
+
+- Add optional endpoint-level `max_output_tokens`, with catalog add/edit
+  support and gateway route diagnostics. Preserve the value per alias across
+  Compose, dynamic routing, KubeAI, and the registry, without changing runtime
+  identity or request defaults. Existing endpoints retain their behavior.
+
 ### Chat with ready endpoints in the TUI
 
 - Add a Chat tab with independent in-memory conversations, multiline input,

@@ -831,7 +831,8 @@ class KubeaiBackend(ConvergeScaffold):
             served = request.served.get('served_model_name') or alias
             return GatewayRoute(alias, 'openai', model_name_for(served), base,
                                 max_input_tokens=effective_max_model_len(
-                                    request.spec.get('runtime')))
+                                    request.spec.get('runtime')),
+                                max_output_tokens=request.served.get('max_output_tokens'))
 
         return catalog_routes(catalog, managed)
 
@@ -859,6 +860,7 @@ class KubeaiBackend(ConvergeScaffold):
         from ..leasing.gateway import (
             catalog_routes,
             deployment_route_max_input_tokens,
+            deployment_route_max_output_tokens,
             upstream_route,
         )
         from ..leasing.routes import GatewayRoute, route_table
@@ -871,6 +873,8 @@ class KubeaiBackend(ConvergeScaffold):
             routes = [
                 upstream_route(gid, endpoint, name, base,
                                max_input_tokens=deployment_route_max_input_tokens(
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               max_output_tokens=deployment_route_max_output_tokens(
                                    by_id[gid], endpoint, catalog=self.catalog))
                 for name, gid in sorted(rendered.models.items())
                 for endpoint in sorted(by_id[gid].served)
@@ -891,6 +895,10 @@ class KubeaiBackend(ConvergeScaffold):
                 origin='catalog' if alias in defined else 'upstream',
                 max_input_tokens=(
                     deployment_route_max_input_tokens(
+                        deployment, alias, catalog=self.catalog)
+                    if deployment is not None else None),
+                max_output_tokens=(
+                    deployment_route_max_output_tokens(
                         deployment, alias, catalog=self.catalog)
                     if deployment is not None else None)))
         return route_table(catalog, models), []

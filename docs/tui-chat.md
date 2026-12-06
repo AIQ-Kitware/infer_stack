@@ -5,8 +5,12 @@ chat-capable endpoint in Dashboard, then select **Chat** (key `6` or the command
 palette). The **API** tab remains the one-shot diagnostic tester, including for
 legacy text-completion-only endpoints.
 
-Choose a ready endpoint. Type a multiline message and use **Ctrl+Enter** or
-**Send** to submit it; ordinary Enter inserts a newline. The output-token limit
+Choose a ready endpoint. Type a multiline message and use **Ctrl+S**, **F2**,
+or **Send** to submit it; ordinary Enter inserts a newline. Ctrl+Enter also
+sends if the terminal reports it distinctly. Many terminals cannot distinguish
+modified Enter from plain Enter; run `textual keys` to check. The composer
+remains editable during generation, but another message cannot be sent until
+the current request finishes or is stopped. The output-token limit
 (default 4096) is editable; it includes reasoning tokens on models that count
 reasoning toward the output. Every subsequent request sends the successful text
 conversation history via the usual authenticated LiteLLM gateway. Each endpoint

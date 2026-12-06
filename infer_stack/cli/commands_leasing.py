@@ -2950,6 +2950,8 @@ class RoutesListCLI(_LeasingCommonMixin):
             'target': r.model,
             'upstream': r.api_base,
             'live': r.alias in live,
+            **({'max_output_tokens': r.max_output_tokens}
+               if r.max_output_tokens is not None else {}),
         } for r in routes]
 
         if config.json:
@@ -2968,6 +2970,8 @@ class RoutesListCLI(_LeasingCommonMixin):
             print(
                 f'  [{flag}] {r["name"]:<28} {r["origin"]:<10} '
                 f'{r["target"]:<24} -> {r["upstream"]}'
+                + (f' (max output {r["max_output_tokens"]})'
+                   if 'max_output_tokens' in r else '')
             )
         return 0
 

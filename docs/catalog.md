@@ -277,6 +277,51 @@ model supports those values). This lets LiteLLM forward `reasoning_effort` for
 custom aliases. Preserve the declaration when recreating an endpoint. For
 HyperQwen and pi, see [reasoning-effort.md](reasoning-effort.md).
 
+## Advertise a client completion budget
+
+For managed OpenAI-compatible endpoints (vLLM and llama.cpp), an optional
+**endpoint-level** `max_output_tokens` advertises a maximum completion allowance
+through LiteLLM's `model_info`. It is distinct from the runtime's context size:
+
+```yaml
+endpoints:
+  qwen-long:
+    engine: llama.cpp
+    model: qwen
+    max_output_tokens: 32768
+    runtime:
+      max_model_len: 262144
+      # Existing launcher settings stay here.
+```
+
+Use a positive integer no larger than the endpoint's effective context window.
+Omit the field, or set it to `null`, to leave output metadata unspecified.
+Existing catalogs remain unchanged. The setting is per public alias, including
+aliases sharing one backing deployment. It survives the deployment and route
+registry paths and does not change launch commands, capacity, compatibility
+keys, reasoning effort, or LiteLLM request defaults. The prompt and the actual
+server's generation policy can still reduce available output; this is client
+metadata, not an enforced request limit or a separate reasoning-token budget.
+It is not supported on Ollama or external endpoints.
+
+```bash
+infer-stack catalog endpoint edit qwen-long --max-output-tokens 32768 --dry-run
+infer-stack catalog endpoint edit qwen-long --max-output-tokens 32768
+infer-stack routes seed ~/.config/infer_stack/catalog.yaml --replace
+infer-stack routes list --json
+```
+
+Use the actual catalog path (`infer-stack paths`). The existing edit and
+publication lease/residency guards still apply; perform the update at a safe
+maintenance boundary. If a resident endpoint pins the old definition, follow
+infer-stack's release/eviction guidance rather than bypassing the guard. The
+next normal acquisition can also publish the updated definition. A static
+LiteLLM gateway may be recreated for a catalog change, so do not publish in
+the middle of generation. Do not edit generated `litellm_config.yaml` for a
+permanent change. After publication, refresh the client model list and verify
+its reported output budget (e.g. Pi's `--list-models`). To clear the override,
+use `catalog endpoint edit NAME --set max_output_tokens=null` and republish.
+
 ## Inspect an endpoint's serving identity
 
 ```bash

@@ -804,6 +804,8 @@ class EndpointAddCLI(_CatalogCommon):
              'for automatic VRAM-aware placement. This is a local operator '
              'override and is intentionally less portable than --min-vram-gib.',
     )
+    max_output_tokens = kw.Value(
+        None, type=int, help='Advertised client completion ceiling (metadata only).')
     # vLLM runtime conveniences
     max_model_len = kw.Value(None, type=int)
     gpu_mem = kw.Value(
@@ -867,6 +869,8 @@ class EndpointAddCLI(_CatalogCommon):
             entry['reclaim'] = {'policy': config.reclaim}
         if config.protocol:
             entry['protocol'] = config.protocol
+        if config.max_output_tokens is not None:
+            entry['max_output_tokens'] = config.max_output_tokens
         if config.reasoning_efforts:
             entry['reasoning_efforts'] = list(config.reasoning_efforts)
         placement: dict[str, Any] = {}
@@ -901,6 +905,7 @@ class EndpointAddCLI(_CatalogCommon):
         fields = (
             'engine', 'model', 'host', 'served_name', 'reclaim', 'protocol',
             'reasoning_efforts', 'min_vram_gib', 'gpu', 'max_model_len',
+            'max_output_tokens',
             'gpu_mem', 'tensor_parallel', 'extra_args', 'runtime',
             'external_api_base', 'external_model', 'external_api_key_env',
         )
@@ -969,6 +974,7 @@ class EndpointAddCLI(_CatalogCommon):
             '--tensor-parallel': config.tensor_parallel,
             '--extra-args': config.extra_args, '--runtime': config.runtime or None,
             '--reasoning-efforts': config.reasoning_efforts or None,
+            '--max-output-tokens': config.max_output_tokens,
         }
         given = [flag for flag, value in managed.items() if value is not None]
         if given:
@@ -1010,6 +1016,8 @@ class EndpointEditCLI(_CatalogCommon):
     __command__ = 'edit'
     name = kw.Value(None, position=1, type=str, required=True, help='Endpoint alias.')
     max_model_len = kw.Value(None, type=int, help='Context window in tokens.')
+    max_output_tokens = kw.Value(
+        None, type=int, help='Advertised client completion ceiling (metadata only).')
     fields = kw.Value([], nargs='+', type=str, alias=['set'],
                       help='Dotted KEY=VALUE edits, e.g. runtime.max_model_len=131072.')
     ledger = kw.Value(None, type=str, help='Path to the lease ledger SQLite db.')
@@ -1028,8 +1036,10 @@ class EndpointEditCLI(_CatalogCommon):
         changes = _parse_kv(config.fields)
         if config.max_model_len is not None:
             changes['runtime.max_model_len'] = config.max_model_len
+        if config.max_output_tokens is not None:
+            changes['max_output_tokens'] = config.max_output_tokens
         if not changes:
-            raise SystemExit('endpoint edit: provide --max-model-len or --set KEY=VALUE')
+            raise SystemExit('endpoint edit: provide --max-model-len, --max-output-tokens or --set KEY=VALUE')
 
         with ExitStack() as stack:
             ledger = None

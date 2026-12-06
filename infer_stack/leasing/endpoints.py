@@ -61,7 +61,7 @@ RESERVED_KEY_ENVS = frozenset({
 #: Endpoint keys that describe a runtime infer-stack realizes, so they mean
 #: nothing beside ``external:``.
 MANAGED_ONLY_KEYS = ('engine', 'model', 'host', 'runtime', 'placement', 'sharing',
-                     'reclaim', 'served_name', 'public_name')
+                     'reclaim', 'served_name', 'public_name', 'max_output_tokens')
 
 
 def external_errors(name: str, raw: dict[str, Any], external: Any) -> list[str]:

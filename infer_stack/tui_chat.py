@@ -17,7 +17,9 @@ from .chat import ChatSession, ChatTurn, route_metadata, stream_chat
 
 
 class ChatInput(TextArea):
-    BINDINGS = [Binding('ctrl+enter', 'submit_chat', 'Send message', show=False)]
+    # Modified Enter is not distinguishable from Enter in legacy terminals.
+    # Keep a distinct control key and a function-key fallback.
+    BINDINGS = [Binding('ctrl+s,f2,ctrl+enter', 'submit_chat', 'Send message', show=False)]
 
     class Submit(Message):
         pass
@@ -129,12 +131,13 @@ class ChatPane(Vertical):
             yield Select([('Default effort', '')], value='', allow_blank=False, id='chat-effort')
             yield Input('4096', type='integer', id='chat-limit', placeholder='Max output')
             yield Button('Refresh', id='chat-refresh', tooltip='Refresh gateway reasoning/context metadata')
-        yield Static('Ctrl+Enter sends · Enter inserts a newline · Max output tokens at top', id='chat-help', markup=False)
+        yield Static('Ctrl+S / F2 sends · Enter inserts a newline · Ctrl+Enter if supported', id='chat-help', markup=False)
         yield VerticalScroll(id='chat-transcript')
         yield Static('Acquire a chat endpoint first.', id='chat-status', markup=False)
         yield ChatInput(id='chat-composer')
         with Horizontal(id='chat-actions'):
-            yield Button('Send', variant='primary', id='chat-send')
+            yield Button('Send ^S', variant='primary', id='chat-send',
+                         tooltip='Send message (Ctrl+S, F2, or Ctrl+Enter if supported)')
             yield Button('Stop', id='chat-stop', disabled=True)
             yield Button('Regenerate', id='chat-retry')
             yield Button('New chat', id='chat-new')
@@ -229,7 +232,9 @@ class ChatPane(Vertical):
     def _session(self) -> ChatSession | None:
         return self.sessions.setdefault(self.model, ChatSession()) if self.model else None
 
-    def _context(self) -> int | None:
+    def _context_limit(self) -> int | None:
+        # MessagePump._context is Textual's message-loop context manager.
+        # Do not shadow it: a failure before _pre_process leaves mount waiting.
         return self.metadata.get(self.model, {}).get('context')
 
     def _efforts(self) -> tuple[str, ...]:
@@ -276,7 +281,9 @@ class ChatPane(Vertical):
         effort.disabled = busy or not ready or not efforts
         self.query_one('#chat-model', Select).disabled = busy
         self.query_one('#chat-limit', Input).disabled = busy
-        self.query_one('#chat-composer', ChatInput).disabled = busy or not ready
+        # Keep focus and allow drafting the next message during generation.
+        # send() still rejects overlapping requests, including keyboard sends.
+        self.query_one('#chat-composer', ChatInput).disabled = not ready
         self.query_one('#chat-send', Button).disabled = busy or not ready
         self.query_one('#chat-stop', Button).disabled = not busy
         self.query_one('#chat-retry', Button).disabled = busy or not ready or not bool(session and session.turns)
@@ -285,7 +292,7 @@ class ChatPane(Vertical):
         if not busy:
             if ready:
                 status = 'Ready'
-                context = self._context()
+                context = self._context_limit()
                 if context:
                     status += f' · {context:,} token context'
                 if not efforts:
@@ -415,7 +422,7 @@ class ChatPane(Vertical):
             return
         scroll = self.query_one('#chat-transcript', VerticalScroll)
         follow = scroll.scroll_y >= scroll.max_scroll_y - 2
-        self.active_view.draw_turn(self._context())
-        self.query_one('#chat-status', Static).update(self.active_turn.stats(self._context()))
+        self.active_view.draw_turn(self._context_limit())
+        self.query_one('#chat-status', Static).update(self.active_turn.stats(self._context_limit()))
         if follow:
             self.call_after_refresh(scroll.scroll_end, animate=False)
