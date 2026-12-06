@@ -118,3 +118,90 @@ publication and benchmark snapshots. 91 tests passed with a temporary
 `ubelt.Path.appdir` test-only shim and `-o addopts=''` (xdoctest unavailable);
 four CLI-dependent tests were deselected because kwconf is missing. The
 Textual path and real Docker/GPU/HTTP/pi integration are not live-tested.
+
+## 2026-12-06 18:35:20 -0500
+
+User intent: record the successful Toothbrush 128K F16 KV-cache experiment
+alongside the Qwen4 PCIe/memory-pressure investigation above, for future
+profile selection and benchmarking. Model: GPT-6.2 (thinking effort/config
+not independently exposed). Documentation only; no catalog or runtime edits.
+
+### Measured result: Toothbrush GPU 1, 128K F16 eager
+
+Source: `cd73d7cae77a4706b61293b17e8779b1.zip`, run
+`cd73d7cae77a4706b61293b17e8779b1`, configuration `34e7fbd0ae68c98a`;
+SHA-256 `53742d5e442ec0568222d0ffc96a39ff7d438d7d849db3f6f3427e934b0afb8f`.
+Read `summary.csv`, `configurations.json` and `report.md` from the archive.
+Infer-stack 0.7.4, endpoint `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager`;
+RTX 3090 at `00000000:03:00.0` (GPU 1), driver 595.112.07, i9-11900K,
+125 GiB installed RAM. Every trial observed Gen3 x2, and the upstream
+bridge reports a maximum of Gen3 x2 despite the GPU's x16 capability.
+The configured image digest and checkpoint revision match the earlier
+Qwen4 eager experiments above. Intended profile: 131072-token allocation,
+UD-IQ4_XS model weights, eager loading, F16 K/V rather than Q8_0 K/V.
+The report records the endpoint identity and runtime digest, but does not
+include the full endpoint YAML or layer-offload logs; the intended launch
+settings come from the experiment setup, not independent runtime attestation.
+
+One repeat per target/phase, synthetic-code-review-v1, 256 completion tokens,
+OpenAI SSE, temperature 0 and no explicit reasoning effort. All nine trials
+succeeded; no failures, skips or endpoint/release issues; acquisition 48.9 s.
+Each cell is **fresh / exact-prefix / extended-prefix**, as in the earlier
+journal entries.
+
+| Target tokens | Stream tok/s | TTFT (s) | End-to-end tok/s |
+|---:|---:|---:|---:|
+| 8192 | 110.88 / 111.87 / 111.91 | 3.084 / 0.132 / 0.494 | 47.44 / 105.64 / 91.92 |
+| 32768 | 105.53 / 107.42 / 106.97 | 12.611 / 0.135 / 0.529 | 17.02 / 101.57 / 87.51 |
+| 114688 | 93.73 / 93.92 / 93.84 | 47.672 / 0.154 / 0.604 | 5.08 / 88.81 / 76.78 |
+
+Actual fresh prompts: 8193, 32839 and 114985 tokens; at the largest target,
+extended prompt 115574 tokens with 114725 cached, exact prompt 114985 with
+114981 cached. Fresh prompt/TTFT was 2656, 2604 and 2412 tok/s (includes
+network/queueing, not pure prefill). Fresh generation declined 15.5% from
+8K to 112K, but the fresh and cached stream rates remained close. Peak
+sampled GPU memory was 22484 MiB (21.96 GiB), leaving about
+2.04 GiB of nominal 24 GiB capacity; this is not an allocator high-water
+mark or proof of full GPU residency.
+
+### Interpretation and decisions
+
+The earlier 128K Q8 eager Toothbrush run with 92 GiB available host RAM
+achieved 104.58 / 104.31 / 100.98 stream tok/s at 8K, versus
+5.47 / 99.74 / 12.07 with 14 GiB available. The new F16 run shows that
+fast fresh and extended generation is also achievable with F16 on the
+same restricted PCIe topology. It does not demonstrate that PCIe has no
+performance cost, that F16 itself fixes the slowdown, or that F16 is
+intrinsically faster or higher quality than Q8. The immediately preceding
+interactive preflight reported 19 GiB available, 43 GiB shared and nearly
+full swap, but the benchmark export does not contain contemporaneous host
+memory/swap telemetry. Do not assign that preflight snapshot to the run or
+infer that memory pressure was relieved. Keep the memory-pressure/page
+residency explanation from the prior investigation as a hypothesis supported
+by those earlier interventions, not a newly isolated cause here.
+
+128K F16 eager is a measured feasible candidate for this 3090. Retain the
+128K Q8 and 256K Q8 profiles for controlled comparisons and long contexts.
+A 192K F16 trial is reasonable to investigate, but neither it nor 256K F16
+is validated; extra KV allocation, workspace and automatic fitting/offload
+could change residency. No default profile or RAM-admission threshold is
+changed by this report. To compare cache formats fairly, use the same image,
+weights, context, loading mode, GPU and workload; record host memory/swap
+before and during acquisition and trials, plus offload logs. Repeat with
+longer generation and explicit reasoning effort before extrapolating to
+long-running Pi agent reliability or reasoning quality.
+
+Reproduction (existing local endpoint, Compose backend):
+
+```sh
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager \
+    --backend compose --allowed_gpus 1 \
+    --contexts 8192,32768,114688 --generation_tokens 256 \
+    --repeats 1 --timeout 7200 --request_timeout 3600
+```
+
+Validation: independently parsed all nine CSV rows, cross-checked the report
+and configuration, recomputed peak GiB and stream-rate change, and verified
+an append-only journal patch against source snapshot `e11147222318`.
+The raw report remains external, as with earlier experiments. No live GPU
+benchmark was rerun; no code tests are needed for this documentation change.
