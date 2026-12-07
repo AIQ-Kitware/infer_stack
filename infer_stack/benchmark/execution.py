@@ -71,6 +71,12 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                 planned.append((case, preview, meta, base, event))
             for case, preview, meta, base, event in planned:
                 logger.info('Case {} ({}) {}', case.profile, case.case_id[:12], case.endpoint.alias)
+                resolved = campaign.resolved_options(case.endpoint)
+                # Show the same allowlisted serving knobs as the archived plan
+                # before admission, so a wrong experimental recipe is visible.
+                import json
+                if resolved:
+                    logger.info('Resolved serving options: {}', json.dumps(resolved, sort_keys=True))
                 old = campaign.resume_records(previous, meta)
                 if old:
                     reused.extend(old)

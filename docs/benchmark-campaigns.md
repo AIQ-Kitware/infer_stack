@@ -58,6 +58,15 @@ ZIP. The ledger (and any explicit export) retains the failure classification
 but not arbitrary admission error text, which may include private runtime
 configuration. A static `--plan-only` preview is not proof that the GPU is free.
 
+Use `--set KEY=VALUE OTHER=VALUE` or repeat `--set` for distinct fields.
+For compatibility with older infer-stack versions, prefer a single `--set`
+followed by all assignments: old versions silently kept only the final
+occurrence. Always check the resolved options in `--plan-only`, the INFO
+log, or `plan.json` when characterizing a new serving recipe. In particular,
+check the configured context and both K/V cache types; the alias does not
+prove that the requested recipe was applied. Repeated benchmark keys are
+rejected rather than silently overwritten.
+
 `--set` accepts one or more dotted `KEY=VALUE` assignments (YAML scalar/list/
 mapping values). Supported paths include `runtime.*`, `placement.*`,
 `model.source`, `model.revision`, `model.dtype`, `model.quantization`,

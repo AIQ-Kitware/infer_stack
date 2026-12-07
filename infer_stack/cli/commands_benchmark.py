@@ -27,6 +27,7 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
     """
 
     __command__ = 'run'
+    __repeatable_list_options__ = ('fields', 'resume')
     names = kw.Value([], nargs='*', position=1, type=str,
                      help='Endpoint aliases, bundles, or quoted glob patterns. '
                           'See `infer-stack catalog endpoint list` for available endpoints.')
@@ -53,7 +54,7 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
     output = kw.Value(None, type=str, help='Performance report directory, created only after a successful trial; defaults to a unique per-run directory.')
     suite = kw.Value(None, type=str, help='Built-in long-context workload or a trusted YAML suite file.')
     fields = kw.Value([], nargs='+', type=str, alias=['set'],
-                      help='Transient dotted KEY=VALUE overrides, e.g. runtime.max_model_len=196608.')
+                      help='Transient dotted KEY=VALUE overrides. Supply multiple assignments together or repeat --set.')
     plan_only = kw.Value(False, isflag=True, help='Print resolved cases and static placement preview; do not acquire.')
     resume = kw.Value([], nargs='+', type=str, help='Prior ZIP/JSONL results; reuse complete cases on the same identified host/GPU scope.')
     archive = kw.Value(None, type=str, help='ZIP output path (default: results.zip in the report directory).')

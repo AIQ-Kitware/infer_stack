@@ -1021,6 +1021,7 @@ class EndpointEditCLI(_CatalogCommon):
     """
 
     __command__ = 'edit'
+    __repeatable_list_options__ = ('fields',)
     name = kw.Value(None, position=1, type=str, required=True, help='Endpoint alias.')
     max_model_len = kw.Value(None, type=int, help='Context window in tokens.')
     max_output_tokens = kw.Value(

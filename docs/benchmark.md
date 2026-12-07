@@ -230,6 +230,32 @@ The synthetic workload and color checks do not establish visual reasoning
 quality. See the [developer journal](../dev/journals/gpt-6.2-qwen4-memory.md)
 for the exact report identity and observations.
 
+### Toothbrush vision context allocation sweep (December 7)
+
+With the encoder loaded, a contemporary 128K F16 control and the 136K,
+144K and 160K F16 allocations all passed 12 short paired trials under
+normal workstation load. Each cell is text / image; the output budget
+was 512 tokens, not the earlier sweep's 256.
+
+| Allocated context | K / V | 8K TTFT (s) | 32K TTFT (s) | 8K stream tok/s | 32K stream tok/s |
+|---:|---|---:|---:|---:|---:|
+| 131072 | f16 / f16 | 3.149 / 3.234 | 13.023 / 13.063 | 102.35 / 100.13 | 96.29 / 95.40 |
+| 139264 | f16 / f16 | 9.633 / 9.776 | 39.167 / 39.824 | 95.86 / 91.33 | 91.69 / 82.63 |
+| 147456 | f16 / f16 | 9.591 / 9.816 | 39.210 / 39.495 | 96.36 / 95.79 | 89.99 / 90.99 |
+| 163840 | f16 / f16 | 15.933 / 16.262 | 64.914 / 65.358 | 92.23 / 92.75 | 88.33 / 89.07 |
+| 131072 | f16 / q8_0 | 3.097 / 3.149 | 12.635 / 12.775 | 101.56 / 104.13 | 81.70 / 82.80 |
+
+A separate 196608 F16 vision run showed 29.06 s fresh TTFT at 8K and
+702.05 s at 188416 input tokens in the supplied console. No completed
+archive was supplied for that run. CPU tensor overrides were reported at
+startup. Keep the fast 131072 F16 vision variant for daily use on this host.
+The apparent 196608 Q8 run was actually 131072 with F16 K and Q8 V because
+repeated `--set` occurrences discarded earlier assignments. The mixed-cache
+row above is labeled by the resolved plan and is not evidence for 196k Q8.
+The operator's anecdotal Q8 looping concern requires a separate behavioral
+benchmark. See the [journal](../dev/journals/gpt-6.2-qwen4-memory.md) for
+all measured requests, archive provenance and host pressure observations.
+
 ## Portable records and reports
 
 The default append-only JSONL file is

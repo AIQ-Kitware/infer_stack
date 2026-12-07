@@ -419,3 +419,264 @@ Import is additive/idempotent and refuses a conflicting local GPU pin.
 Ten simulated discovery cases comparing the old and new registry found no
 changes to preexisting endpoint definitions. No live GPU or Pi invocation
 was repeated in the overlay environment.
+
+
+## 2026-12-07 16:28 -0500: Toothbrush vision context sweep and override correction
+
+User intent: choose a responsive daily-use vision endpoint with F16 KV
+preferred because the operator has an anecdotal concern about loops with Q8.
+Record measurements without conflating throughput with reasoning reliability.
+Model: GPT-6.2.
+
+### Evidence and configuration integrity
+
+Five complete campaign archives (60 successful inference trials) were read
+from their manifest, plan, observations, coverage and summaries. All manifest
+member byte lengths and SHA-256 digests were verified; the endpoint acquisition
+records agree with the configured context in the plans. The actual resolved
+settings, not the intended CLI or the derived alias, determine the labels below.
+Every run uses infer-stack 0.7.4, Toothbrush GPU 1 (RTX 3090 24 GiB, PCI
+00000000:03:00.0, driver 595.112.07, Gen3 x2), i9-11900K, 16 logical CPUs,
+131727448 KiB installed RAM, the same pinned UD-IQ4_XS model revision and
+F16 projector as the original 128K vision profile. The operator states
+that normal system load was maintained; host utilization was not fixed.
+All five runs used the paired text/image workload, targets 8192 and 32768,
+512 output tokens, one repeat per phase, no explicit effort, 512x512 synthetic
+PNG SHA-256 787346c995f49c4ef8106925334d9db57832e74983dbda186d063f9e0783ddc4.
+All 12 trials per run succeeded and the release record is successful.
+The plans expose resolved configuration options and runtime digests; these
+are not engine-native attestation of individual tensor placement or KV bytes.
+
+**Correction:** run d5e2996b431f46e49764cff71e8cb6f3 (`results(2).zip`)
+was requested with three separate `--set` occurrences for 196608, K=q8_0
+and V=q8_0. Only V=q8_0 survived argument parsing. `plan.json` explicitly
+records 131072, K=f16, V=q8_0, and `observations.jsonl` confirms configured
+context 131072. The 12 successful trials are therefore a 128K asymmetric
+F16/Q8 measurement, not a 196k Q8/Q8 measurement. Do not use this run as
+proof of fit, speed or quality for 196k Q8. The preceding four one-override
+or no-override F16 experiments are correctly configured.
+
+Archive provenance (external originals, not checked into this repository):
+
+- 131072 f16/f16: `results(1).zip`, run `b3e5fa2c3ab6422dbb072b91bb5e7f26`;
+  archive SHA-256 `55f610e386ba277e54150044e805f222efb3f8c879ab9d20e11346196dbf2562`;
+  resolved ID `9836767d3d9c2f22cf73d9b58329c56971821ddcf8fa6b06d7add8a13feb865c`;
+  configured runtime `sha256:9d3867b8d4581c2f3ffafa778fd26c822fe5dacd4e80a5de2ac34f39fd1533d0`.
+
+- 139264 f16/f16: `results (1)(1).zip`, run `905c945e3e9f4ca29c217e42ccb20c4a`;
+  archive SHA-256 `847e6ffedc2ddf8726e0e608abc29353617b3d1261d77ca8ec0a1d21d7d4cbad`;
+  resolved ID `058df2736e1791e8f9f1ccb1c3b4e917885478b8a6a6da66611e4926026c3154`;
+  configured runtime `sha256:c9ddb80358c7a159e8db2bac0f2591580f0a44b89b17547da74723cb0b11b555`.
+
+- 147456 f16/f16: `results (1).zip`, run `f979d528b08d47aaa0c539a5891138fb`;
+  archive SHA-256 `e805ec864d4ce564abf343ffdf2d47a699234975257b1f2c8d699a7354d60e3c`;
+  resolved ID `9c6fdea2bf723ef040008692ca4ec1839a5e12ca7626616ace56348bf17118c9`;
+  configured runtime `sha256:85d74422234887baa430af76ba9df2ed5b47351fa26264416aea4c97bb267999`.
+
+- 163840 f16/f16: `results.zip`, run `c71e7dd11fff4656aa785ec92e6f7ad3`;
+  archive SHA-256 `328584a8d13229e5fba24660df31dd173b4aa6ac128820af2b085e9a1fdda79f`;
+  resolved ID `937791f6e64bcb572d0e67f1ad995c3cb5cf09ab5a613ecf549422f7af9ed670`;
+  configured runtime `sha256:6b0c016843bf6a3c7ffdad8e078cec6371fea6e28ba193edc2df09a5aac9b50c`.
+
+- 131072 f16/q8_0: `results(2).zip`, run `d5e2996b431f46e49764cff71e8cb6f3`;
+  archive SHA-256 `b8dbcd0cca0822f9fde8be1b1fa598cdbe669ea90e7951121a1938e3f87c33c4`;
+  resolved ID `61becb8f19271dad2c4f63be1062c4dd2be008e7f348efcd7acba51f3b133e13`;
+  configured runtime `sha256:6f9604ebe4461269dbc760921696552adc01f7b0c42f0781518c122d71bd68f0`.
+
+### Fresh workload comparison
+
+Each cell is **text / image**. Values are client-observed TTFT and streaming
+throughput, not isolated engine prefill time.
+
+| Allocated context | K / V | 8K TTFT (s) | 32K TTFT (s) | 8K stream tok/s | 32K stream tok/s |
+|---:|---|---:|---:|---:|---:|
+| 131072 | f16 / f16 | 3.149 / 3.234 | 13.023 / 13.063 | 102.35 / 100.13 | 96.29 / 95.40 |
+| 139264 | f16 / f16 | 9.633 / 9.776 | 39.167 / 39.824 | 95.86 / 91.33 | 91.69 / 82.63 |
+| 147456 | f16 / f16 | 9.591 / 9.816 | 39.210 / 39.495 | 96.36 / 95.79 | 89.99 / 90.99 |
+| 163840 | f16 / f16 | 15.933 / 16.262 | 64.914 / 65.358 | 92.23 / 92.75 | 88.33 / 89.07 |
+| 131072 | f16 / q8_0 | 3.097 / 3.149 | 12.635 / 12.775 | 101.56 / 104.13 | 81.70 / 82.80 |
+
+### Host pressure and VRAM
+
+Memory minima and CPU peaks are sampled during trials. Swap values are sums
+of per-trial counter increases in pages, excluding gaps between trials and
+startup (not cumulative host swap occupancy). GPU memory is sampled total
+usage on GPU 1, not a model allocator high-water mark.
+
+| Context | K / V | Acquire (s) | RAM before/after acquire (GiB) | Min available (GiB) | Peak CPU % | Swap-in/out pages | Peak GPU MiB |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 131072 | f16 / f16 | 28.51 | 38.28 / 39.14 | 34.84 | 62.2 | 10 / 0 | 23200 |
+| 139264 | f16 / f16 | 19.73 | 39.83 / 39.35 | 34.88 | 84.4 | 60 / 109 | 23030 |
+| 147456 | f16 / f16 | 21.31 | 41.67 / 40.59 | 35.98 | 63.9 | 624 / 621 | 23232 |
+| 163840 | f16 / f16 | 43.40 | 38.18 / 40.80 | 37.26 | 63.9 | 192 / 84897 | 23216 |
+| 131072 | f16 / q8_0 | 21.40 | 40.32 / 37.47 | 34.94 | 51.2 | 25 / 0 | 23156 |
+
+### All 60 measured requests
+
+Actual prompt and cached tokens, client TTFT, stream and end-to-end tok/s.
+`vision` is the fixed image plus text workload on the same loaded server.
+
+#### 131072 tokens, f16/f16
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8178 | 13 | 3.149 | 102.35 | 62.68 |
+| text | 8192 | exact-prefix | 8178 | 8174 | 0.161 | 101.11 | 97.73 |
+| text | 8192 | extended-prefix | 8768 | 7918 | 0.506 | 102.12 | 92.51 |
+| text | 32768 | fresh | 32855 | 13 | 13.023 | 96.29 | 27.90 |
+| text | 32768 | exact-prefix | 32855 | 32851 | 0.169 | 95.38 | 92.18 |
+| text | 32768 | extended-prefix | 33439 | 32595 | 0.542 | 96.55 | 87.38 |
+| vision | 8192 | fresh | 8212 | 13 | 3.234 | 100.13 | 61.23 |
+| vision | 8192 | exact-prefix | 8212 | 8208 | 0.136 | 101.31 | 98.40 |
+| vision | 8192 | extended-prefix | 8797 | 7952 | 0.548 | 102.15 | 91.84 |
+| vision | 32768 | fresh | 32845 | 13 | 13.063 | 95.40 | 27.76 |
+| vision | 32768 | exact-prefix | 32845 | 32841 | 0.141 | 95.22 | 92.53 |
+| vision | 32768 | extended-prefix | 33432 | 32585 | 0.581 | 95.60 | 86.00 |
+
+#### 139264 tokens, f16/f16
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8188 | 13 | 9.633 | 95.86 | 34.16 |
+| text | 8192 | exact-prefix | 8188 | 8184 | 0.154 | 96.10 | 93.16 |
+| text | 8192 | extended-prefix | 8775 | 7928 | 1.273 | 96.10 | 77.44 |
+| text | 32768 | fresh | 32823 | 13 | 39.167 | 91.69 | 11.44 |
+| text | 32768 | exact-prefix | 32823 | 32819 | 0.139 | 91.30 | 88.86 |
+| text | 32768 | extended-prefix | 33409 | 32563 | 1.317 | 88.74 | 72.06 |
+| vision | 8192 | fresh | 8200 | 13 | 9.776 | 91.33 | 33.26 |
+| vision | 8192 | exact-prefix | 8200 | 8196 | 0.141 | 94.64 | 92.01 |
+| vision | 8192 | extended-prefix | 8784 | 7940 | 1.281 | 94.73 | 76.42 |
+| vision | 32768 | fresh | 32808 | 13 | 39.824 | 82.63 | 11.12 |
+| vision | 32768 | exact-prefix | 32808 | 32804 | 0.169 | 85.87 | 83.25 |
+| vision | 32768 | extended-prefix | 33391 | 32548 | 1.328 | 78.65 | 65.07 |
+
+#### 147456 tokens, f16/f16
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8195 | 13 | 9.591 | 96.36 | 34.32 |
+| text | 8192 | exact-prefix | 8195 | 8191 | 0.134 | 96.47 | 93.84 |
+| text | 8192 | extended-prefix | 8784 | 7935 | 1.296 | 96.60 | 77.46 |
+| text | 32768 | fresh | 32845 | 13 | 39.210 | 89.99 | 11.40 |
+| text | 32768 | exact-prefix | 32845 | 32841 | 0.142 | 90.41 | 87.99 |
+| text | 32768 | extended-prefix | 33429 | 32585 | 1.296 | 90.18 | 73.28 |
+| vision | 8192 | fresh | 8194 | 13 | 9.816 | 95.79 | 33.74 |
+| vision | 8192 | exact-prefix | 8194 | 8190 | 0.133 | 94.98 | 92.43 |
+| vision | 8192 | extended-prefix | 8780 | 7934 | 1.278 | 95.34 | 76.83 |
+| vision | 32768 | fresh | 32816 | 13 | 39.495 | 90.99 | 11.34 |
+| vision | 32768 | exact-prefix | 32816 | 32812 | 0.140 | 91.50 | 89.06 |
+| vision | 32768 | extended-prefix | 33402 | 32556 | 1.367 | 87.91 | 70.82 |
+
+#### 163840 tokens, f16/f16
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8191 | 13 | 15.933 | 92.23 | 23.81 |
+| text | 8192 | exact-prefix | 8191 | 8187 | 0.161 | 88.17 | 85.58 |
+| text | 8192 | extended-prefix | 8777 | 7931 | 2.024 | 92.51 | 67.60 |
+| text | 32768 | fresh | 32843 | 13 | 64.914 | 88.33 | 7.24 |
+| text | 32768 | exact-prefix | 32843 | 32839 | 0.144 | 88.68 | 86.32 |
+| text | 32768 | extended-prefix | 33428 | 32583 | 2.053 | 88.63 | 65.29 |
+| vision | 8192 | fresh | 8198 | 13 | 16.262 | 92.75 | 23.49 |
+| vision | 8192 | exact-prefix | 8198 | 8194 | 0.137 | 92.69 | 90.19 |
+| vision | 8192 | extended-prefix | 8789 | 7938 | 2.048 | 92.98 | 67.64 |
+| vision | 32768 | fresh | 32807 | 13 | 65.358 | 89.07 | 7.20 |
+| vision | 32768 | exact-prefix | 32807 | 32803 | 0.159 | 89.59 | 86.94 |
+| vision | 32768 | extended-prefix | 33393 | 32547 | 2.070 | 89.25 | 65.38 |
+
+#### 131072 tokens, f16/q8_0
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8177 | 13 | 3.097 | 101.56 | 62.79 |
+| text | 8192 | exact-prefix | 8177 | 8173 | 0.135 | 101.21 | 98.75 |
+| text | 8192 | extended-prefix | 8762 | 7917 | 0.503 | 101.15 | 91.69 |
+| text | 32768 | fresh | 32814 | 13 | 12.635 | 81.70 | 27.06 |
+| text | 32768 | exact-prefix | 32814 | 32810 | 0.140 | 81.38 | 79.44 |
+| text | 32768 | extended-prefix | 33399 | 32554 | 0.548 | 82.33 | 75.54 |
+| vision | 8192 | fresh | 8203 | 13 | 3.149 | 104.13 | 63.35 |
+| vision | 8192 | exact-prefix | 8203 | 8199 | 0.130 | 104.01 | 101.02 |
+| vision | 8192 | extended-prefix | 8787 | 7943 | 0.500 | 103.49 | 93.73 |
+| vision | 32768 | fresh | 32797 | 13 | 12.775 | 82.80 | 26.99 |
+| vision | 32768 | exact-prefix | 32797 | 32793 | 0.139 | 82.78 | 80.75 |
+| vision | 32768 | extended-prefix | 33389 | 32537 | 0.539 | 81.83 | 75.19 |
+
+### 196608 F16 vision: partial console and engine evidence
+
+Earlier run `f34fcb10949e47c6892c39ef30778705`, derived endpoint
+`bench-ea1a0157fe5dcb1e81f29a71`, used the long-context preset (256 output
+tokens), 196608 context and F16 inherited from the base vision profile.
+The supplied console shows all 15 text trials and six vision trials through
+32K completed; the later supplied engine log also contains the completed
+112K vision engine timings. No final result archive for this run was supplied;
+record the following client text-workload observations from the console only,
+not a complete successful campaign or full image sweep.
+
+| Target | Fresh TTFT (s) | Fresh stream tok/s | Exact TTFT (s) | Extended TTFT (s) |
+|---:|---:|---:|---:|---:|
+| 8192 | 29.06 | 82.9 | 0.15 | 3.53 |
+| 32768 | 118.17 | 81.0 | 0.18 | 3.55 |
+| 114688 | 420.29 | 73.0 | 0.16 | 3.78 |
+| 163840 | 608.33 | 67.9 | 0.19 | 3.79 |
+| 188416 | 702.05 | 67.8 | 0.19 | 3.93 |
+
+The supplied engine startup log reports CPU tensor overrides with mmap and
+`n_ctx_slot = 196608`. For example, engine prompt evaluation was 282.47 tok/s
+at 8176 evaluated tokens and 270.33 tok/s at 188818 evaluated tokens.
+It does not give exact tensor placement or quantify the independent costs of
+vision, PCIe, context allocation, CPU load, and host memory pressure.
+
+### Interpretation, workflow and decisions
+
+Keep 131072 F16/F16 vision as the measured daily-use recommendation on this
+24 GiB host; the contemporary control recovers the original fast prefill.
+Increasing allocated context to 139264 or 147456 roughly triples the 8K
+TTFT, and 163840 increases it about fivefold, while generation is much less
+sensitive. The 196608 run has severe prefill slowdown even for short input.
+This supports an automatic-fit residency threshold hypothesis, not a
+controlled attribution to CPU placement or quantization alone. Sampled
+RAM and CPU loads varied. Do not promote a longer-context vision profile
+based on this evidence. No bundled registry or suggestion gates are changed.
+
+The operator reports anecdotal increased looping with Q8 KV. These short
+synthetic throughput measurements do not test task quality, repetitive
+reasoning, or supervisor interventions. Retain F16 for routine work unless
+longer context is needed; evaluate a true longer-context Q8 variant separately.
+An appropriate subsequent reliability experiment holds model revision,
+workload, sampling, context, and supervisor policy fixed while varying KV
+precision; measure termination, repeated sequences/tool calls and completed
+work. Asymmetric KV precision is a separate experimental factor.
+
+Use one multi-value `--set` occurrence (works even before the repeatable
+option fix). Inspect `--plan-only` and require 196608 with both cache types
+q8_0 before executing. No lease is taken by the preview.
+
+```sh
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision \
+    --set runtime.max_model_len=196608 \
+          runtime.env.LLAMA_ARG_CACHE_TYPE_K=q8_0 \
+          runtime.env.LLAMA_ARG_CACHE_TYPE_V=q8_0 \
+    --compare-vision --suite long-context --backend compose --allowed-gpus 1
+```
+
+This is a proposed next experiment, not a measured result. Review the actual
+resolved options and archive before labeling the observations. The CLI fix
+uses an opt-in accumulating argparse action for repeatable list options on
+both the benchmark and catalog editor, preserves kwconf explicit provenance,
+and logs the allowlisted resolved serving options at INFO before acquisition.
+Duplicate benchmark keys remain invalid. No new benchmark was executed here.
+
+### Validation and handoff
+
+Reconstructed source a7b98a607dd2 with the preceding seven local overlays.
+All five complete archives passed member-checksum validation and contained
+12 successful trials and a successful release. The scoped offline benchmark
+regression run passed 40 tests (one CLI module skipped; kwconf unavailable).
+A temporary external ubelt.Path.appdir shim supplied the missing path helper.
+The new accumulating argparse action was also exercised with standard
+argparse for grouped and repeated arguments, mixed aliases, equals spelling,
+subparsers, explicit-key marking and nonempty-default replacement, with a
+stand-in for kwconf's explicit-marker callback. Actual kwconf CLI integration
+and live GPU execution were not run here; the patch adds direct and modal
+CLI regressions, including the resolved configuration rather than only the
+parsed flag list. No claim of a measured true 196k Q8 vision result is made.

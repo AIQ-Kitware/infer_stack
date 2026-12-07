@@ -4,6 +4,11 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Portable benchmark campaigns
 
+- Preserve all repeated `--set` assignments in benchmark and catalog commands,
+  preserve repeated resume paths, and log the resolved public serving options
+  before benchmark acquisition. Record the Toothbrush context sweep and
+  correct the mislabeled 196k Q8 experiment to its actual mixed 128K recipe.
+
 - Add transient, content-addressed endpoint overrides (`benchmark run --set`),
   a `long-context` workload preset, trusted YAML suite matrices, and plan preview.
   Reuse normal catalog publication and owned lease lifecycle without editing

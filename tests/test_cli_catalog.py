@@ -693,3 +693,14 @@ def test_endpoint_output_ceiling_add_edit_and_clear(tmp_path):
     b = resolved()
     assert 'max_output_tokens' not in b.served
     assert a.spec == b.spec and a.compat_key == b.compat_key
+
+
+def test_endpoint_edit_repeated_set_is_not_lossy(tmp_path):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    EndpointAddCLI.main(argv=['chat', '--model', 'm', *_opts(tmp_path)])
+    EndpointEditCLI.main(argv=['chat', *_opts(tmp_path), '--set',
+                               'runtime.max_model_len=8192', '--fields',
+                               'runtime.env.TEST_A=a', '--set', 'runtime.env.TEST_B=b'])
+    runtime = Catalog.load(cat_path(tmp_path)).endpoints['chat'].runtime
+    assert runtime['max_model_len'] == 8192
+    assert runtime['env'] == {'TEST_A': 'a', 'TEST_B': 'b'}

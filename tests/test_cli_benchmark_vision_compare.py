@@ -117,3 +117,46 @@ def test_failed_campaign_propagates_process_exit(cli_backend, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         main(['benchmark', 'run', 'example', '--backend', 'compose', '--allowed-gpus', '1'])
     assert exc.value.code == 1
+
+
+@pytest.mark.parametrize('modal', [False, True])
+@pytest.mark.parametrize('grouped', [False, True])
+def test_multiple_overrides_reach_resolved_case(cli_backend, modal, grouped):
+    from infer_stack.cli import ManageCLI
+    edits = ['runtime.max_model_len=196608',
+             'runtime.env.LLAMA_ARG_CACHE_TYPE_K=q8_0',
+             'runtime.env.LLAMA_ARG_CACHE_TYPE_V=q8_0']
+    argv = ['example', '--compare-vision', '--backend', 'compose', '--allowed-gpus', '1']
+    if grouped:
+        argv += ['--set', *edits]
+    else:
+        argv += ['--set', edits[0], '--fields', edits[1], '--set', edits[2]]
+    argv += ['--plan-only']
+    if modal:
+        assert ManageCLI.main(argv=['benchmark', 'run', *argv]) == 0
+    else:
+        assert cli.BenchmarkRunCLI.main(argv=argv) == 0
+    args, _ = cli_backend.captured[0]
+    case = args[2][0]
+    assert case.changes == {'runtime.max_model_len': 196608,
+                            'runtime.env.LLAMA_ARG_CACHE_TYPE_K': 'q8_0',
+                            'runtime.env.LLAMA_ARG_CACHE_TYPE_V': 'q8_0'}
+    runtime = case.endpoint.to_request().spec['runtime']
+    assert runtime['max_model_len'] == 196608
+    assert runtime['env']['LLAMA_ARG_CACHE_TYPE_K'] == 'q8_0'
+    assert runtime['env']['LLAMA_ARG_CACHE_TYPE_V'] == 'q8_0'
+
+
+def test_repeated_duplicate_override_is_rejected(cli_backend, cli_logs):
+    with pytest.raises(SystemExit) as exc:
+        cli.BenchmarkRunCLI.main(argv=['example', '--set', 'runtime.max_model_len=4096',
+                                      '--set', 'runtime.max_model_len=8192'])
+    assert exc.value.code == 1
+    assert not cli_backend.captured
+    assert any('distinct --set' in msg for level, msg in cli_logs if level == 'ERROR')
+
+
+def test_repeatable_resume_arguments():
+    config = cli.BenchmarkRunCLI.cli(argv=['example', '--resume', 'a.zip',
+                                          '--resume', 'b.zip', 'c.zip'])
+    assert config.resume == ['a.zip', 'b.zip', 'c.zip']

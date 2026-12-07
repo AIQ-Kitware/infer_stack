@@ -306,6 +306,20 @@ visual reasoning quality or a safe longer-context vision configuration.
 See [benchmark details](benchmark.md#qwen4-128k-f16-vision-on-toothbrush)
 and [vision usage](vision.md).
 
+### Daily-use context selection on Toothbrush
+
+The follow-up context sweep reproduced fast 128K F16 vision performance
+under normal workstation load (3.15 s fresh TTFT and 102.35 tok/s at 8K).
+At 139264 and 147456 allocated tokens, fresh 8K TTFT rose to about 9.6 s;
+at 163840 it reached 15.93 s; the partial 196608 F16 vision run reached
+29.06 s. Retain the bundled 128K F16 vision profile for responsiveness.
+Larger F16 allocations work at the tested sizes but trade prefill speed
+for capacity. The attempted 196k Q8 benchmark accidentally measured
+128K F16 K / Q8 V; a true 196k Q8/Q8 vision run is still outstanding.
+No KV-quality difference has been established. See the
+[context sweep](benchmark.md#toothbrush-vision-context-allocation-sweep-december-7)
+and the journal for measured data and limitations.
+
 ## Validation scope
 
 Offline tests cover hardware selection, backend compatibility, model/image
