@@ -94,7 +94,10 @@ NOTES = ('Medians across matching observations. Target context is approximate; a
          'network, queuing and processing, not pure prefill. Prefix reuse is attempted, not guaranteed. '
          'GPU peak is sampled, per-device, not an allocator high-water mark. Missing measurements are shown as -. '
          'Link observations can include idle intervals; see raw utilization and bridge samples. '
-         'Serving provenance is configured identity, not weight attestation.')
+         'Serving provenance is configured identity, not weight attestation. '
+         'Image workloads include image and template tokens as reported by the server. '
+         'Fresh refers to the text prefix: the same image is reused, so image encoder/KV caching '
+         'is not controlled. Image trials measure performance, not recognition accuracy.')
 
 
 @contextmanager

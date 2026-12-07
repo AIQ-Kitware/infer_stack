@@ -23,6 +23,7 @@ import yaml
 from ..config import PINNED_IMAGES
 from ..config import DEFAULT_PORTS
 from ..env_utils import ensure_secret, parse_env_file, write_env_file
+from ..vision import declared_vision, projector_disabled
 from .backend import ConnectionInfo, ConvergeScaffold
 from .endpoints import ExternalTarget
 from .launch import OPENAI_SERVER_ENGINES, effective_max_model_len
@@ -99,7 +100,8 @@ def compose_catalog_route(alias: str, request: Any, *,
                             f'http://{service}:{VLLM_CONTAINER_PORT}/v1',
                             max_input_tokens=effective_max_model_len(request.spec.get('runtime')),
                             reasoning_efforts=levels,
-                            max_output_tokens=request.served.get('max_output_tokens'))
+                            max_output_tokens=request.served.get('max_output_tokens'),
+                            supports_vision=declared_vision(request.served.get('supports_vision')))
     if request.engine == 'ollama':
         host = request.spec.get('host') or request.host
         tag = request.served.get('model') or alias
@@ -156,6 +158,33 @@ def deployment_route_max_output_tokens(
     return _output_limit(payload.get('max_output_tokens'))
 
 
+def deployment_route_supports_vision(
+    deployment: Deployment, endpoint: str, *, catalog: Any = None,
+) -> bool | None:
+    """A live process must not inherit a declaration for a different launch.
+
+    The published catalog may update client metadata for the same compatible
+    launch. Otherwise use the acquired alias's persisted declaration, rather
+    than advertising a projector that a different endpoint definition loads.
+    """
+    payload = deployment.served.get(endpoint) or {}
+    value = declared_vision(payload.get('supports_vision'))
+    if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
+        try:
+            request = catalog.resolve_endpoint(endpoint).to_request()
+            catalog_value = declared_vision(request.served.get('supports_vision'))
+            if request.compat_key == deployment.compat_key:
+                value = catalog_value
+            elif (catalog_value is True and deployment.engine == 'llama.cpp'
+                  and projector_disabled(deployment.spec.get('runtime'))):
+                return False
+        except (ValueError, KeyError, AttributeError):
+            pass
+    if value is True and deployment.engine == 'llama.cpp' and projector_disabled(deployment.spec.get('runtime')):
+        return False
+    return value
+
+
 def catalog_routes(
     catalog: Any,
     managed: Callable[[str, Any], GatewayRoute | None] = compose_catalog_route,
@@ -179,7 +208,8 @@ def catalog_routes(
                 routes.append(GatewayRoute(
                     alias, 'openai', target.model, target.api_base,
                     key_env=target.api_key_env, origin='external',
-                    route_id=_route_id('external', alias) if dynamic else None))
+                    route_id=_route_id('external', alias) if dynamic else None,
+                    supports_vision=target.supports_vision))
                 continue
             if dynamic:
                 continue
@@ -225,6 +255,8 @@ def deployment_routes(
                     route_id=_route_id(deployment.id, endpoint) if dynamic else None,
                     max_input_tokens=context, reasoning_efforts=levels,
                     max_output_tokens=deployment_route_max_output_tokens(
+                        deployment, endpoint, catalog=catalog),
+                    supports_vision=deployment_route_supports_vision(
                         deployment, endpoint, catalog=catalog)))
         elif deployment.engine == 'ollama':
             host = deployment.spec.get('host') or deployment.id
@@ -336,6 +368,9 @@ def remembered_rows(
                 limit = deployment_route_max_output_tokens(deployment, endpoint)
                 if limit is not None:
                     rows[endpoint]['max_output_tokens'] = limit
+                vision = deployment_route_supports_vision(deployment, endpoint)
+                if vision is not None:
+                    rows[endpoint]['supports_vision'] = vision
                 levels = deployment_declared_efforts(deployment, endpoint)
                 if (not levels and deployment.engine == 'llama.cpp'
                         and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
@@ -355,6 +390,8 @@ def remembered_rows(
                 row['max_input_tokens'] = route.max_input_tokens
             if route.max_output_tokens is not None:
                 row['max_output_tokens'] = route.max_output_tokens
+            if route.supports_vision is not None:
+                row['supports_vision'] = route.supports_vision
             rows[route.alias] = row
     return {alias: row for alias, row in rows.items() if alias not in defined}
 
@@ -387,7 +424,8 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
             origin='registry',
             max_input_tokens=_remembered_context(row),
             max_output_tokens=_output_limit(row.get('max_output_tokens')),
-            reasoning_efforts=tuple(row.get('reasoning_efforts') or ()))
+            reasoning_efforts=tuple(row.get('reasoning_efforts') or ()),
+            supports_vision=declared_vision(row.get('supports_vision')))
     if engine == 'ollama':
         host = row.get('host') or name
         return GatewayRoute(
@@ -399,7 +437,8 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
         return GatewayRoute(name, 'openai', row.get('served') or name,
                             str(row['api_base']), origin='registry',
                             max_input_tokens=_remembered_context(row),
-                            max_output_tokens=_output_limit(row.get('max_output_tokens')))
+                            max_output_tokens=_output_limit(row.get('max_output_tokens')),
+                            supports_vision=declared_vision(row.get('supports_vision')))
     return None
 
 
@@ -415,7 +454,8 @@ def registry_routes(registry: dict[str, Any] | None) -> list[GatewayRoute]:
 def upstream_route(deployment_id: str, endpoint: str, served: str,
                    api_base: str,
                    max_input_tokens: int | None = None,
-                   max_output_tokens: int | None = None) -> GatewayRoute:
+                   max_output_tokens: int | None = None,
+                   supports_vision: bool | None = None) -> GatewayRoute:
     """A dynamic route to a server this project does not run (a KubeAI Model),
     with the same deterministic id as a Compose engine's dynamic route.
 
@@ -426,7 +466,8 @@ def upstream_route(deployment_id: str, endpoint: str, served: str,
     return GatewayRoute(endpoint, 'openai', served, api_base, origin='upstream',
                         route_id=_route_id(deployment_id, endpoint),
                         max_input_tokens=max_input_tokens,
-                        max_output_tokens=max_output_tokens)
+                        max_output_tokens=max_output_tokens,
+                        supports_vision=supports_vision)
 
 
 def _dump_route_registry(registry: dict[str, Any]) -> str:
@@ -1450,6 +1491,8 @@ class Gateway(ConvergeScaffold):
             'max_input_tokens': info.get('max_input_tokens'),
             'max_output_tokens': info.get('max_output_tokens'),
             'infer_stack_max_output_tokens': info.get('infer_stack_max_output_tokens'),
+            'supports_vision': info.get('supports_vision'),
+            'infer_stack_supports_vision': info.get('infer_stack_supports_vision'),
             'supports_reasoning': info.get('supports_reasoning'),
             'reasoning_effort_levels': info.get('reasoning_effort_levels'),
         }
@@ -1475,6 +1518,11 @@ class Gateway(ConvergeScaffold):
         if (desired.get('max_output_tokens') is None
                 and current.get('infer_stack_max_output_tokens') is None):
             current['max_output_tokens'] = None
+        # False is an explicit opt-out, not missing metadata. Only ignore
+        # upstream-synthesized vision when neither side owns a declaration.
+        if (desired.get('supports_vision') is None
+                and current.get('infer_stack_supports_vision') is None):
+            current['supports_vision'] = None
         # LiteLLM may derive a false/empty reasoning capability from its own
         # model map. Only infer-stack's positive per-endpoint declaration is
         # authoritative; don't churn an otherwise identical legacy route.

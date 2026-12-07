@@ -1,5 +1,7 @@
 # Benchmarking managed inference endpoints
 
+For multimodal requests and image workload comparisons, see [Vision-enabled endpoints](vision.md#image-aware-performance-sweep).
+
 On a Compose host with the normal LiteLLM gateway and catalog:
 
 ```bash

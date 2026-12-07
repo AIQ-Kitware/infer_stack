@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B
 
+For a separate vision-enabled profile, see [Vision-enabled endpoints](vision.md).
+
 The text-only profiles are available in **Browse models** and through exact
 registry import. They use immutable model revisions and container image digests.
 The native BF16 profile served requests through infer-stack on one RTX PRO

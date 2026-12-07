@@ -62,18 +62,29 @@ def _reason(exc):
 
 def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, descriptor_for,
                        contexts=DEFAULT_CONTEXTS, repeats=1, generation_tokens=512,
-                       request_timeout=180, effort=None, request_fn=workload.request, on_record=None):
+                       request_timeout=180, effort=None, request_fn=workload.request, on_record=None,
+                       image=None):
     """Always release our own lease. A release failure aborts the outer run.
 
     A normal release may retain a keep-warm model, so atomically evict only
     deployments newly idled by this lease. Never release or evict another lease.
     """
     from ..leasing.launch import OPENAI_SERVER_ENGINES, effective_max_model_len
+    from ..vision import VISION_WORKLOAD
 
     record = partial(emit, path, on_record=on_record)
     settings = {'workload': workload.WORKLOAD, 'generation_tokens': generation_tokens,
                 'temperature': 0.0, 'reasoning_effort': effort, 'request_timeout': request_timeout,
                 'repeats': repeats, 'append_lines': 16, 'transport': 'openai-sse'}
+    if image is not None:
+        settings.update(workload=VISION_WORKLOAD, image=image.metadata(),
+                        image_prefix='same image reused across calibration and trials')
+
+    def make_prompt(lines, seed):
+        text = workload.prompt(lines, seed)
+        if image is not None:
+            text = 'Briefly describe the supplied image, then complete this review.\n' + text
+        return text
     base = {**record_base(run_id, endpoint.alias, host, settings),
             'host_memory_before_acquire': hardware.host_memory_snapshot()}
     started = time.monotonic()
@@ -82,6 +93,9 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
     try:
         if not endpoint.managed or endpoint.protocol not in ('chat', 'completions'):
             record(base, kind='endpoint', status='skipped', reason='requires a managed chat/completions endpoint')
+            return 1
+        if image is not None and endpoint.protocol != 'chat':
+            record(base, kind='endpoint', status='failed', reason='images require a chat endpoint')
             return 1
         # A bounded lease backstop exceeds the sum of configured waits and
         # request deadlines even when every benchmark request is slow.
@@ -126,11 +140,13 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         key = descriptor.get('api_key') or os.environ.get(descriptor.get('api_key_env') or '')
         model = descriptor['endpoints'][endpoint.alias]
         options = {'protocol': endpoint.protocol, 'timeout': request_timeout, 'effort': effort}
+        if image is not None:
+            options['image'] = image
         # Two inexpensive probes estimate per-line tokenizer costs and the
         # template overhead. Cache tests deliberately use different seeds.
         counts = []
         for n in (16, 64):
-            result = request_fn(base_url, key, model, workload.prompt(n, n), max_tokens=1, **options)
+            result = request_fn(base_url, key, model, make_prompt(n, n), max_tokens=1, **options)
             counts.append(result.get('prompt_tokens'))
         if all(isinstance(n, int) and n > 0 for n in counts) and counts[1] > counts[0]:
             slope = (counts[1] - counts[0]) / 48
@@ -145,6 +161,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                           effective_max_model_len(endpoint_request.spec.get('runtime'))) if dep.engine in OPENAI_SERVER_ENGINES else None
         record(base, kind='endpoint', status='ready', calibration=calibration,
              calibration_counts=counts, configured_context=max_context)
+        attempted = 0
         for target in contexts:
             for repeat in range(repeats):
                 # Leave room for tokenizer variation, the appended suffix and
@@ -153,14 +170,19 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                     record(base, kind='trial', status='skipped', reason='target plus generation exceeds configured context headroom',
                          target_context=target, repeat=repeat, phase='fresh')
                     continue
+                if image is not None and calibration == 'server-reported' and target < overhead + slope:
+                    record(base, kind='trial', status='skipped', reason='target smaller than estimated image and template overhead',
+                           target_context=target, repeat=repeat, phase='fresh')
+                    continue
                 nlines = max(1, int((target - overhead) / slope))
                 seed = int.from_bytes(hashlib.sha256(f'{run_id}:{target}:{repeat}'.encode()).digest()[:16], 'big')
-                text = workload.prompt(nlines, seed)
+                text = make_prompt(nlines, seed)
                 # Keep the exact prefix in all three requests. Whether the
                 # implementation actually reuses it is an observation, not a promise.
                 phases = [('fresh', text), ('exact-prefix', text),
-                          ('extended-prefix', workload.prompt(nlines + 16, seed))]
+                          ('extended-prefix', make_prompt(nlines + 16, seed))]
                 for phase, content in phases:
+                    attempted += 1
                     print(f'  {target:,} target tokens / {phase} ({repeat + 1}/{repeats})', flush=True)
                     host_memory_before = hardware.host_memory_snapshot()
                     with hardware.Sampler(gpus) as sampler:
@@ -179,6 +201,9 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                         # A failed fresh/identical request cannot establish a
                         # prefix cache for subsequent phases in this trial.
                         break
+        if image is not None and not attempted:
+            record(base, kind='endpoint', status='failed', reason='no image benchmark trials fit the configured targets')
+            return failures + 1
         return failures
     except Exception as exc:
         record(base, kind='endpoint', status='failed', reason=_reason(exc),

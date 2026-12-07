@@ -806,6 +806,9 @@ class EndpointAddCLI(_CatalogCommon):
     )
     max_output_tokens = kw.Value(
         None, type=int, help='Advertised client completion ceiling (metadata only).')
+    supports_vision = kw.Value(
+        None, type=str, choices=['true', 'false'],
+        help='Declare image input support (metadata only).')
     # vLLM runtime conveniences
     max_model_len = kw.Value(None, type=int)
     gpu_mem = kw.Value(
@@ -871,6 +874,8 @@ class EndpointAddCLI(_CatalogCommon):
             entry['protocol'] = config.protocol
         if config.max_output_tokens is not None:
             entry['max_output_tokens'] = config.max_output_tokens
+        if config.supports_vision is not None:
+            entry['supports_vision'] = config.supports_vision == 'true'
         if config.reasoning_efforts:
             entry['reasoning_efforts'] = list(config.reasoning_efforts)
         placement: dict[str, Any] = {}
@@ -905,7 +910,7 @@ class EndpointAddCLI(_CatalogCommon):
         fields = (
             'engine', 'model', 'host', 'served_name', 'reclaim', 'protocol',
             'reasoning_efforts', 'min_vram_gib', 'gpu', 'max_model_len',
-            'max_output_tokens',
+            'max_output_tokens', 'supports_vision',
             'gpu_mem', 'tensor_parallel', 'extra_args', 'runtime',
             'external_api_base', 'external_model', 'external_api_key_env',
         )
@@ -987,6 +992,8 @@ class EndpointAddCLI(_CatalogCommon):
         if config.external_api_key_env:
             ext['api_key_env'] = config.external_api_key_env
         entry: dict[str, Any] = {'external': ext}
+        if config.supports_vision is not None:
+            entry['supports_vision'] = config.supports_vision == 'true'
         if config.protocol:
             entry['protocol'] = config.protocol
         problems = external_errors(config.name, entry, ext)
@@ -1018,6 +1025,15 @@ class EndpointEditCLI(_CatalogCommon):
     max_model_len = kw.Value(None, type=int, help='Context window in tokens.')
     max_output_tokens = kw.Value(
         None, type=int, help='Advertised client completion ceiling (metadata only).')
+    supports_vision = kw.Value(
+        None, type=str, choices=['true', 'false'],
+        help='Declare image input support (metadata only).')
+    vision_projector = kw.Value(None, type=str,
+        help='Enable llama.cpp vision with a projector URL or container file path.')
+    vision_cpu = kw.Value(False, isflag=True,
+        help='With --vision-projector, keep the vision projector on CPU.')
+    disable_vision = kw.Value(False, isflag=True,
+        help='Disable llama.cpp vision and advertise supports_vision=false.')
     fields = kw.Value([], nargs='+', type=str, alias=['set'],
                       help='Dotted KEY=VALUE edits, e.g. runtime.max_model_len=131072.')
     ledger = kw.Value(None, type=str, help='Path to the lease ledger SQLite db.')
@@ -1038,8 +1054,17 @@ class EndpointEditCLI(_CatalogCommon):
             changes['runtime.max_model_len'] = config.max_model_len
         if config.max_output_tokens is not None:
             changes['max_output_tokens'] = config.max_output_tokens
-        if not changes:
-            raise SystemExit('endpoint edit: provide --max-model-len, --max-output-tokens or --set KEY=VALUE')
+        if config.supports_vision is not None:
+            changes['supports_vision'] = config.supports_vision == 'true'
+        projector_change = config.vision_projector is not None or config.disable_vision
+        if config.vision_projector is not None and config.disable_vision:
+            raise SystemExit('endpoint edit: choose --vision-projector or --disable-vision')
+        if config.vision_cpu and config.vision_projector is None:
+            raise SystemExit('endpoint edit: --vision-cpu requires --vision-projector')
+        if projector_change and 'supports_vision' in changes:
+            raise SystemExit('endpoint edit: projector edits set supports_vision themselves')
+        if not changes and not projector_change:
+            raise SystemExit('endpoint edit: provide a field edit or projector option')
 
         with ExitStack() as stack:
             ledger = None
@@ -1068,6 +1093,14 @@ class EndpointEditCLI(_CatalogCommon):
                     if not isinstance(target, dict):
                         raise SystemExit(f'endpoint edit: {key!r} crosses a field that is not a mapping')
                 target[parts[-1]] = value
+
+            if projector_change:
+                from ..vision import projector_edit
+                try:
+                    entry = projector_edit(entry, config.vision_projector, cpu=config.vision_cpu)
+                except ValueError as ex:
+                    raise SystemExit(f'endpoint edit: {ex}') from ex
+                data['endpoints'][config.name] = entry
 
             if ledger is not None:
                 if entry == before:

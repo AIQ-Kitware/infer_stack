@@ -832,7 +832,8 @@ class KubeaiBackend(ConvergeScaffold):
             return GatewayRoute(alias, 'openai', model_name_for(served), base,
                                 max_input_tokens=effective_max_model_len(
                                     request.spec.get('runtime')),
-                                max_output_tokens=request.served.get('max_output_tokens'))
+                                max_output_tokens=request.served.get('max_output_tokens'),
+                                supports_vision=request.served.get('supports_vision'))
 
         return catalog_routes(catalog, managed)
 
@@ -861,6 +862,7 @@ class KubeaiBackend(ConvergeScaffold):
             catalog_routes,
             deployment_route_max_input_tokens,
             deployment_route_max_output_tokens,
+            deployment_route_supports_vision,
             upstream_route,
         )
         from ..leasing.routes import GatewayRoute, route_table
@@ -875,6 +877,8 @@ class KubeaiBackend(ConvergeScaffold):
                                max_input_tokens=deployment_route_max_input_tokens(
                                    by_id[gid], endpoint, catalog=self.catalog),
                                max_output_tokens=deployment_route_max_output_tokens(
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               supports_vision=deployment_route_supports_vision(
                                    by_id[gid], endpoint, catalog=self.catalog))
                 for name, gid in sorted(rendered.models.items())
                 for endpoint in sorted(by_id[gid].served)
@@ -899,6 +903,10 @@ class KubeaiBackend(ConvergeScaffold):
                     if deployment is not None else None),
                 max_output_tokens=(
                     deployment_route_max_output_tokens(
+                        deployment, alias, catalog=self.catalog)
+                    if deployment is not None else None),
+                supports_vision=(
+                    deployment_route_supports_vision(
                         deployment, alias, catalog=self.catalog)
                     if deployment is not None else None)))
         return route_table(catalog, models), []

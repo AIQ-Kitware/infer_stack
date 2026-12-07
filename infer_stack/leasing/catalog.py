@@ -212,6 +212,8 @@ class EndpointSpec:
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     # Optional client completion ceiling; not part of runtime capacity.
     max_output_tokens: int | None = None
+    # Explicit client capability, not inferred from a model name.
+    supports_vision: bool | None = None
 
 
 def _parse_sharing(value: Any) -> str:
@@ -439,9 +441,11 @@ class Catalog:
                     external=(ExternalTarget(
                         api_base=str(ext.get('api_base') or ''),
                         model=str(ext.get('model') or ''),
-                        api_key_env=ext.get('api_key_env'))
+                        api_key_env=ext.get('api_key_env'),
+                        supports_vision=spec.get('supports_vision'))
                         if isinstance(ext, dict) else None),
                     raw=dict(spec),
+                    supports_vision=spec.get('supports_vision'),
                 )
                 continue
             runtime = translate_legacy(dict(spec.get('runtime') or {}))
@@ -463,6 +467,7 @@ class Catalog:
                 placement=dict(spec.get('placement') or {}),
                 raw=dict(spec),
                 max_output_tokens=spec.get('max_output_tokens'),
+                supports_vision=spec.get('supports_vision'),
             )
         bundles = {
             name: list(members or [])
@@ -530,6 +535,15 @@ class Catalog:
                 errors.append(
                     f"endpoint '{ep.name}' has unknown engine '{ep.engine}'"
                 )
+            if ep.supports_vision is not None:
+                from ..vision import projector_disabled
+                if (type(ep.supports_vision) is not bool
+                        or ep.engine not in OPENAI_SERVER_ENGINES or ep.protocol != 'chat'):
+                    errors.append(f"endpoint '{ep.name}': supports_vision must be a boolean "
+                                  'on an OpenAI-compatible chat endpoint')
+                elif (ep.supports_vision and ep.engine == 'llama.cpp'
+                      and projector_disabled(ep.runtime)):
+                    errors.append(f"endpoint '{ep.name}': supports_vision conflicts with --no-mmproj")
             if ep.max_output_tokens is not None:
                 limit = ep.max_output_tokens
                 window = effective_max_model_len(ep.runtime)
@@ -723,6 +737,8 @@ class Catalog:
         }
         if ep.max_output_tokens is not None:
             served['max_output_tokens'] = ep.max_output_tokens
+        if ep.supports_vision is not None:
+            served['supports_vision'] = ep.supports_vision
         if ep.reasoning_efforts:
             served['reasoning_efforts'] = list(ep.reasoning_efforts)
         return EndpointRequest(

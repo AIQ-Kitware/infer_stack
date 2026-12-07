@@ -24,6 +24,7 @@ remains the complete flag reference.
 | [Terminal chat](tui-chat.md) | Interactive multi-turn chat with an acquired model, reasoning and usage statistics |
 | [Operations](operations.md) | Managing leases, running jobs, viewing logs, locating state and debugging |
 | [Compose](compose.md) | Setting up local inference, UI, API, proxy and persistent storage |
+| [Vision endpoints](vision.md) | Enabling a projector, testing image recognition and benchmarking image workloads |
 | [Benchmarking](benchmark.md) | Measuring latency, throughput and cache reuse; combining ledgers across machines |
 | [LiteLLM gateway routing](litellm-gateway-routing.md) | Configuring static/dynamic routes and upstream connectivity |
 | [Persistent caches and warm restarts](persistent-caches-and-warm-restarts.md) | Understanding disk cache versus GPU residency |

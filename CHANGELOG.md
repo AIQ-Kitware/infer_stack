@@ -2,6 +2,16 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Configure and test vision endpoints
+
+- Declare optional `supports_vision` metadata per chat endpoint and propagate
+  it through gateway routes, registries and external endpoints. Edit llama.cpp
+  projector launch flags with a guarded catalog command, including CPU offload
+  and disabling vision.
+- Send local images and check two known-color images with `infer-stack test`.
+  Add image-aware benchmark workloads with image identity and existing latency,
+  throughput, cache, PCIe and memory measurements. Text-only defaults remain.
+
 ### Advertise explicit endpoint completion budgets
 
 - Add optional endpoint-level `max_output_tokens`, with catalog add/edit

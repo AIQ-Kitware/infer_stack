@@ -2598,10 +2598,12 @@ class TestCLI(_PathOverridesMixin):
     name = kw.Value(
         None, position=1, type=str, help='Endpoint alias to test (e.g. chat).'
     )
-    prompt = kw.Value(
-        'Reply with the single word: ready.', type=str, help='Prompt to send.'
-    )
-    max_tokens = kw.Value(32, type=int)
+    prompt = kw.Value(None, type=str, help='Prompt to send (defaults to a small smoke test).')
+    max_tokens = kw.Value(None, type=int, help='Output budget (default 32 for text, 512 for images).')
+    image = kw.Value(None, type=str, help='Send a local PNG, JPEG or WebP image.')
+    vision = kw.Value(False, isflag=True, help='Check recognition of two generated images with distinct known answers.')
+    expect = kw.Value(None, type=str, help='With --image, require this exact answer (case-insensitive).')
+    effort = kw.Value(None, type=str, help='Optional per-request reasoning_effort.')
     timeout = kw.Value(60, type=float, help='Request timeout (s).')
     base_url = kw.Value(
         None, type=str, help='Override the gateway base URL (…/v1).'
@@ -2634,6 +2636,23 @@ class TestCLI(_PathOverridesMixin):
         # correctly 404s a surface it does not serve.
         protocol = config.protocol or _endpoint_protocol(config, config.name)
 
+        if config.vision and config.image is not None:
+            raise SystemExit('test: choose --vision or --image, not both')
+        if config.expect is not None and config.image is None:
+            raise SystemExit('test: --expect requires --image')
+        if config.vision and config.prompt is not None:
+            raise SystemExit('test: --vision uses its own fixed recognition prompt; use --image for custom prompts')
+        if config.effort is not None and protocol != 'chat':
+            raise SystemExit('test: --effort requires the chat protocol')
+        if config.max_tokens is not None and config.max_tokens < 1:
+            raise SystemExit('test: max_tokens must be positive')
+        if config.vision or config.image is not None:
+            if protocol != 'chat':
+                raise SystemExit('test: images require the chat protocol')
+            return cls._vision_test(config)
+
+        prompt = config.prompt if config.prompt is not None else 'Reply with the single word: ready.'
+        max_tokens = config.max_tokens if config.max_tokens is not None else 32
         base_url, key = _front_door(config)
         headers = {'Content-Type': 'application/json'}
         if key:
@@ -2642,16 +2661,18 @@ class TestCLI(_PathOverridesMixin):
             url = f'{base_url}/completions'
             payload = {
                 'model': config.name,
-                'prompt': config.prompt,
-                'max_tokens': int(config.max_tokens),
+                'prompt': prompt,
+                'max_tokens': int(max_tokens),
             }
         else:
             url = f'{base_url}/chat/completions'
             payload = {
                 'model': config.name,
-                'messages': [{'role': 'user', 'content': config.prompt}],
-                'max_tokens': int(config.max_tokens),
+                'messages': [{'role': 'user', 'content': prompt}],
+                'max_tokens': int(max_tokens),
             }
+        if config.effort is not None:
+            payload['reasoning_effort'] = config.effort
         t0 = time.monotonic()
         try:
             resp = requests.post(
@@ -2688,6 +2709,34 @@ class TestCLI(_PathOverridesMixin):
         else:
             print(f'{config.name}: ok ({dt:.2f}s) {reply!r}')
         return 0
+
+    @classmethod
+    def _vision_test(cls, config):
+        from ..vision import ImageInput, VISION_QUESTION, probe_image, solid_color
+
+        try:
+            if config.vision:
+                cases = [(solid_color(color), VISION_QUESTION, color) for color in ('red', 'blue')]
+            else:
+                cases = [(ImageInput.load(config.image),
+                          config.prompt if config.prompt is not None else 'Describe this image.', config.expect)]
+        except (OSError, ValueError) as ex:
+            raise SystemExit(f'test: could not read image: {ex}') from None
+        base_url, key = _front_door(config)
+        results = [probe_image(base_url, key, config.name, image, prompt,
+                               expected=expected, max_tokens=config.max_tokens or 512,
+                               timeout=float(config.timeout), effort=config.effort)
+                   for image, prompt, expected in cases]
+        ok = all(row['ok'] for row in results)
+        if config.json:
+            print(json.dumps({'endpoint': config.name, 'ok': ok, 'vision': results}, indent=2))
+        else:
+            for row in results:
+                state = 'ok' if row['ok'] else 'FAILED'
+                expected = f' (expected {row["expected"]!r})' if row['expected'] is not None else ''
+                print(f'{config.name}: vision {state} ({row["seconds"]:.2f}s){expected} '
+                      f'{row.get("reply", "")!r} {row.get("reason", "")}'.rstrip())
+        return 0 if ok else 1
 
 
 def _endpoint_protocol(config, name: str) -> str:
@@ -2952,6 +3001,8 @@ class RoutesListCLI(_LeasingCommonMixin):
             'live': r.alias in live,
             **({'max_output_tokens': r.max_output_tokens}
                if r.max_output_tokens is not None else {}),
+            **({'supports_vision': r.supports_vision}
+               if r.supports_vision is not None else {}),
         } for r in routes]
 
         if config.json:
@@ -2972,6 +3023,8 @@ class RoutesListCLI(_LeasingCommonMixin):
                 f'{r["target"]:<24} -> {r["upstream"]}'
                 + (f' (max output {r["max_output_tokens"]})'
                    if 'max_output_tokens' in r else '')
+                + (f' (vision {str(r["supports_vision"]).lower()})'
+                   if 'supports_vision' in r else '')
             )
         return 0
 

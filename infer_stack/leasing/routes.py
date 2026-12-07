@@ -69,6 +69,7 @@ class GatewayRoute:
     max_input_tokens: int | None = None
     reasoning_efforts: tuple[str, ...] = ()
     max_output_tokens: int | None = None
+    supports_vision: bool | None = None
 
     def entry(self) -> dict[str, Any]:
         """The LiteLLM entry: a static ``model_list`` item, or with a
@@ -104,6 +105,9 @@ class GatewayRoute:
         if self.max_output_tokens is not None:
             model_info['max_output_tokens'] = self.max_output_tokens
             model_info['infer_stack_max_output_tokens'] = self.max_output_tokens
+        if self.supports_vision is not None:
+            model_info['supports_vision'] = self.supports_vision
+            model_info['infer_stack_supports_vision'] = self.supports_vision
         if self.reasoning_efforts:
             model_info['supports_reasoning'] = True
             model_info['reasoning_effort_levels'] = list(self.reasoning_efforts)
@@ -116,7 +120,9 @@ class GatewayRoute:
         key = f' (key ${self.key_env})' if self.key_env else ''
         budget = (f' (max output {self.max_output_tokens})'
                   if self.max_output_tokens is not None else '')
-        return f'{self.kind}/{self.model} -> {self.api_base}{key}{budget}'
+        vision = (f' (vision {str(self.supports_vision).lower()})'
+                  if self.supports_vision is not None else '')
+        return f'{self.kind}/{self.model} -> {self.api_base}{key}{budget}{vision}'
 
 
 def route_table(*layers: Iterable[GatewayRoute]) -> list[GatewayRoute]:
