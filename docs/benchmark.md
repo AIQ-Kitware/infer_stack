@@ -182,6 +182,50 @@ nor long-generation reliability was tested. The
 [developer journal](../dev/journals/gpt-6.2-qwen4-memory.md) records the
 report identity, measurements and reproduction command.
 
+## Qwen4 128K F16 vision on Toothbrush
+
+On December 7, 2026, `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision`
+completed all 18 measured trials under one acquisition (37.5 s) on Toothbrush
+GPU 1, an RTX 3090 at observed PCIe Gen3 x2. The server used the pinned
+UD-IQ4_XS model and F16 projector, 131072-token allocation, F16 K/V and eager
+mmap. The paired benchmark ran text first, then image+text with a fixed
+512x512 PNG, matched approximate total input tokens, one repeat per phase,
+256 output tokens, temperature 0 and no explicit reasoning effort.
+
+Each cell is text / image, from the same vision-enabled deployment.
+
+| Target | Phase | TTFT (s) | Stream tok/s | End-to-end tok/s |
+|---:|---|---:|---:|---:|
+| 8192 | fresh | 3.183 / 3.258 | 93.58 / 98.45 | 43.22 / 43.66 |
+| 8192 | exact-prefix | 0.130 / 0.140 | 102.16 / 97.43 | 96.90 / 92.81 |
+| 8192 | extended-prefix | 0.504 / 0.535 | 101.33 / 101.63 | 84.34 / 83.72 |
+| 32768 | fresh | 13.001 / 13.200 | 97.97 / 95.94 | 16.39 / 16.13 |
+| 32768 | exact-prefix | 0.138 / 0.140 | 93.38 / 96.96 | 88.80 / 91.93 |
+| 32768 | extended-prefix | 0.547 / 0.541 | 89.91 / 94.70 | 75.24 / 78.80 |
+| 114688 | fresh | 49.134 / 49.305 | 85.06 / 84.94 | 4.91 / 4.89 |
+| 114688 | exact-prefix | 0.161 / 0.162 | 86.08 / 86.99 | 81.50 / 82.39 |
+| 114688 | extended-prefix | 0.647 / 0.639 | 85.20 / 84.62 | 70.07 / 69.79 |
+
+All nine matched pairs succeeded. Median paired streaming throughput change
+was +0.29%; changes with one repetition do not establish a reliable speedup
+or slowdown. Peak sampled GPU memory was 23,170 MiB for text and 23,200 MiB
+for image (22.63 and 22.66 GiB). Largest image prompt: 115,535 input tokens,
+114,686 reported cached, 0.639 s TTFT. The two recognition checks separately
+returned `red` and `blue` correctly in 0.47 and 0.34 s, respectively.
+
+The earlier 128K F16 text-only run on the same GPU (see the journal) peaked
+at 22,484 MiB and streamed 110.88 / 105.53 / 93.73 tok/s fresh at the three
+targets. The vision-enabled server's text-only fresh throughput was
+93.58 / 97.97 / 85.06 tok/s. The 716 MiB increase in sampled peak and the
+throughput differences are comparisons across runs, not controlled estimates
+of projector allocation or overhead. Available host RAM, swap activity and
+layer/projector residency logs are absent from the exported report. The
+paired benchmark reuses an image through calibration and all trials; it does
+not measure cold image-encoding latency or multi-image/large-image cost.
+The synthetic workload and color checks do not establish visual reasoning
+quality. See the [developer journal](../dev/journals/gpt-6.2-qwen4-memory.md)
+for the exact report identity and observations.
+
 ## Portable records and reports
 
 The default append-only JSONL file is

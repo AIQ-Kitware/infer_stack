@@ -460,6 +460,52 @@ vllm_models:
             LLAMA_ARG_FLASH_ATTN: 'on'
             LLAMA_ARG_CACHE_TYPE_K: f16
             LLAMA_ARG_CACHE_TYPE_V: f16
+      128k-f16-eager-vision:
+        min_compute_cap: 8.0
+        min_host_available_gib: 40
+        supports_vision: true
+        profile_note: Eager mmap, F16 KV and revision-pinned F16 projector; 18/18 trials passed on RTX 3090 Gen3 x2, peak sampled VRAM 22.66 GiB. 40 GiB available host RAM is advisory, not a measured minimum.
+        runtime:
+          max_model_len: 131072
+          gpu_memory_utilization: 0.92
+          command:
+            - --model-url
+            - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+            - --host
+            - 0.0.0.0
+            - --port
+            - '{port}'
+            - --alias
+            - '{served_model_name}'
+            - --ctx-size
+            - '{max_model_len}'
+            - --parallel
+            - '1'
+            - --batch-size
+            - '512'
+            - --ubatch-size
+            - '256'
+            - --load-mode
+            - mmap
+            - --lazy-mode
+            - 'off'
+            - --fit
+            - 'on'
+            - --jinja
+            - --temp
+            - '1.0'
+            - --top-p
+            - '0.95'
+            - --top-k
+            - '20'
+            - --min-p
+            - '0.0'
+            - --mmproj-url
+            - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf
+          env:
+            LLAMA_ARG_FLASH_ATTN: 'on'
+            LLAMA_ARG_CACHE_TYPE_K: f16
+            LLAMA_ARG_CACHE_TYPE_V: f16
 
   # -- Qwen3.8-27B / HyperQwen -------------------------------------------
   # Qwen/Qwen3.8-27B has a 262K native window.  This entry starts from

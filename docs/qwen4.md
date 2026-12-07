@@ -266,6 +266,46 @@ If the endpoint was already registered locally, inspect its saved definition;
 normal suggestions do not overwrite existing endpoint settings. Set clients
 to the exact 196608-token context and budget completions within that window.
 
+## 128K F16 eager with vision on a 24 GiB GPU
+
+The measured vision-enabled variant uses the same pinned UD-IQ4_XS model
+and CUDA llama.cpp image as the eager text-only variants, with a 131072-token
+window, F16 K/V, one slot, eager mmap and Flash Attention. It adds the matching
+revision's `mmproj-F16.gguf` via `--mmproj-url` instead of `--no-mmproj`.
+Normal GPU projector offload is enabled; the declared vision capability is
+specific to this endpoint. The projector adds about 899 MB of download data
+to the revision-specific cache. The existing 23.9 GiB per-GPU floor and
+advisory 40 GiB available-host-RAM suggestion gate remain in effect.
+
+Import and run the public paired benchmark on an eligible GPU (GPU 1 in the
+Toothbrush experiment):
+
+```bash
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision --backend compose
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision \
+    --compare-vision --backend compose --allowed-gpus 1 \
+    --contexts 8192,32768,114688 --generation-tokens 256 \
+    --repeats 1 --timeout 7200 --request-timeout 3600
+```
+
+Release any existing lease on that endpoint before benchmarking. Already
+registered aliases retain their saved definitions; inspect them instead of
+re-importing over local edits. Use the appropriate GPU index on other hosts.
+After acquisition, `infer-stack test` with `--vision --effort none` checks
+recognition. The gateway advertises vision, context and reasoning effort
+metadata for compatible clients; refresh Pi discovery after acquisition.
+
+Toothbrush completed 18/18 trials and both color tests with the projector
+loaded. Fresh image generation was 98.45, 95.94 and 84.94 tok/s at the 8K,
+32K and 112K targets. Sampled peak VRAM was 23,200 MiB (22.66 GiB), versus
+22,484 MiB (21.96 GiB) in a separate historical 128K F16 text-only run.
+The paired sweep measures the cost of supplying a reused image to an already
+vision-enabled server, not the isolated cost of loading or executing the
+projector. It does not establish larger-image/multiple-image performance,
+visual reasoning quality or a safe longer-context vision configuration.
+See [benchmark details](benchmark.md#qwen4-128k-f16-vision-on-toothbrush)
+and [vision usage](vision.md).
+
 ## Validation scope
 
 Offline tests cover hardware selection, backend compatibility, model/image

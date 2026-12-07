@@ -711,6 +711,10 @@ def suggest_catalog(
                 variant_endpoint['protocol'] = model.protocol
             if model.reasoning_efforts:
                 variant_endpoint['reasoning_efforts'] = list(model.reasoning_efforts)
+            # Vision is a serving capability: variants of one checkpoint can
+            # load different projectors (or no projector). Keep it per alias.
+            if 'supports_vision' in variant:
+                variant_endpoint['supports_vision'] = variant['supports_vision']
             placement: dict[str, Any] = {}
             weight_floor = variant.get('weight_floor', model.weight_floor)
             if weight_floor is not None:

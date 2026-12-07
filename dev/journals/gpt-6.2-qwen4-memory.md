@@ -299,3 +299,123 @@ that also failed with the original unmodified registry in the same test
 environment. No live GPU or gateway invocation was repeated. The regression
 checks confirm the generated context, eager command, cache type, placement,
 compatibility identity and gateway metadata.
+
+## 2026-12-07 13:01:08 -0500
+
+User intent: promote the measured 128K F16 vision endpoint to a first-class
+infer-stack profile, without a hand-written cloning script, and preserve its
+benchmark measurements. Model: GPT-6.2 (thinking effort/config not independently
+exposed). The new profile should participate in discovery and ordinary
+hardware-aware suggestions, not replace the text-only aliases.
+
+### Evidence: paired vision benchmark on Toothbrush GPU 1
+
+Source: `info.zip` (SHA-256 `4ac0cb35a6fad8a786ead28e12893de3881386bb3a1bf5f9d7f703d661be1cd9`),
+run `06a492cbdfdd4bda803bdc0dcae55079`, comparison
+`9563d53d0995448e9195ddce46005217`, text configuration `db4c6df82565241a`,
+image configuration `76c9d2bc841ba484`. Read `summary.csv`,
+`vision-comparison.csv`, `configurations.json` and `report.md`.
+Infer-stack 0.7.4, RTX 3090 at `00000000:03:00.0` (GPU 1), driver 595.112.07,
+i9-11900K, 125 GiB installed RAM; every trial observed Gen3 x2. Actual image
+ID `sha256:612cb22b23690341a28551b1c3d3401e7dd27d30cc66ec02b002e1a75c002081`.
+The configured model revision and image digest match the prior eager runs.
+The operator verified the revision-pinned `mmproj-F16.gguf` URL (HTTP 200,
+899283200 bytes), registered the vision alias with `projector_edit` and F16
+K/V, and passed the two color probes (red 0.47 s, blue 0.34 s). The report
+records a runtime digest, not the complete endpoint YAML or offload logs;
+launch settings are reconstructed from the operator's commands, not independently
+attested. The configured runtime digest is
+`sha256:9d3867b8d4581c2f3ffafa778fd26c822fe5dacd4e80a5de2ac34f39fd1533d0`.
+
+One acquisition (37.5 s), all 18 trials successful, zero skipped, zero
+endpoint/release issues. One repeat per target/phase; 256 output tokens,
+OpenAI SSE, temperature 0, no explicit reasoning effort, 16 appended lines.
+Text workload `synthetic-code-review-v1` then
+`synthetic-code-review-with-image-v1`. The same 512x512 PNG (2003 bytes,
+SHA-256 `787346c995f49c4ef8106925334d9db57832e74983dbda186d063f9e0783ddc4`)
+is reused across image calibration and trials. The 18 rows below are the
+reported single-repetition measurements; peak VRAM is sampled, not allocator
+high water. Cached tokens are server-reported.
+
+| Mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s | Peak MiB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8193 | 13 | 3.183 | 93.58 | 43.22 | 23140 |
+| image | 8192 | fresh | 8197 | 13 | 3.258 | 98.45 | 43.66 | 23200 |
+| text | 8192 | exact-prefix | 8193 | 8189 | 0.130 | 102.16 | 96.90 | 23140 |
+| image | 8192 | exact-prefix | 8197 | 8193 | 0.140 | 97.43 | 92.81 | 23200 |
+| text | 8192 | extended-prefix | 8782 | 7933 | 0.504 | 101.33 | 84.34 | 23170 |
+| image | 8192 | extended-prefix | 8787 | 7937 | 0.535 | 101.63 | 83.72 | 23200 |
+| text | 32768 | fresh | 32851 | 13 | 13.001 | 97.97 | 16.39 | 23170 |
+| image | 32768 | fresh | 32814 | 13 | 13.200 | 95.94 | 16.13 | 23200 |
+| text | 32768 | exact-prefix | 32851 | 32847 | 0.138 | 93.38 | 88.80 | 23170 |
+| image | 32768 | exact-prefix | 32814 | 32810 | 0.140 | 96.96 | 91.93 | 23200 |
+| text | 32768 | extended-prefix | 33436 | 32591 | 0.547 | 89.91 | 75.24 | 23170 |
+| image | 32768 | extended-prefix | 33398 | 32554 | 0.541 | 94.70 | 78.80 | 23200 |
+| text | 114688 | fresh | 114929 | 13 | 49.134 | 85.06 | 4.91 | 23170 |
+| image | 114688 | fresh | 114946 | 13 | 49.305 | 84.94 | 4.89 | 23200 |
+| text | 114688 | exact-prefix | 114929 | 114925 | 0.161 | 86.08 | 81.50 | 23170 |
+| image | 114688 | exact-prefix | 114946 | 114942 | 0.162 | 86.99 | 82.39 | 23200 |
+| text | 114688 | extended-prefix | 115521 | 114669 | 0.647 | 85.20 | 70.07 | 23170 |
+| image | 114688 | extended-prefix | 115535 | 114686 | 0.639 | 84.62 | 69.79 | 23200 |
+
+Median paired image/text streaming rate change: +0.29%. All nine pairs
+have measurements on both sides. Fresh image TTFT at the largest target
+was 49.305 s, versus 0.639 s extended; the latter reused 114686 of 115535
+prompt tokens. Peak sampled VRAM was 23170 MiB for text and 23200 MiB for
+image. Relative to the separate earlier Toothbrush 128K F16 text-only run
+(22484 MiB, 110.88/105.53/93.73 fresh tok/s), the vision run's peak is 716 MiB
+higher and vision-enabled text fresh rates are 93.58/97.97/85.06 tok/s.
+The separate runs do not isolate the projector's cost: the export has no
+contemporaneous host-memory/swap or layer/projector offload telemetry. The
+preceding interactive memory check is not a substitute for run telemetry.
+The image/text pairs do not isolate cold image encoding or order effects;
+there is one repetition per condition, and no visual reasoning evaluation.
+Do not infer a performance gain from the median ratio or generalize this to
+multiple images, larger images, or 196k/256K vision profiles.
+
+### Promotion decision
+
+The new alias uses the same model identity and revision-specific cache,
+23.9 GiB floor, `weight_floor: false`, automatic fit and reasoning efforts
+as the eager profiles. Keep the explicit tested command, replacing only the
+no-projector flag with the pinned projector URL at the end, and use F16 K/V
+with Flash Attention. No explicit CPU-projector flag is added. Keep the 40 GiB
+available-RAM suggestion heuristic; this is advisory and not a measured
+minimum. Do not encode Toothbrush's index in the portable profile. Preserve
+all sibling aliases and existing local catalog entries. The 128K F16 text-only
+alias from the older run was a local experimental alias, not a new bundled
+profile in this change.
+
+The registry previously stored modalities at model scope. Since text and
+vision share weights, pass optional variant-level `supports_vision` through
+the normal catalog compiler; discovery derives the displayed image modality
+from that declaration while preserving legacy descriptions when unspecified.
+This avoids wrongly advertising vision on no-projector variants and avoids
+adding a model-specific branch or another model identity. Existing gateway
+capability paths and launcher compatibility identity need no special cases.
+The command-equivalence regression compares the generated profile to the
+existing projector editor applied to the eager text baseline with F16 K/V.
+
+Reproduction on Toothbrush, with any existing endpoint lease released:
+
+```sh
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision --backend compose
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision \
+    --compare-vision --backend compose --allowed-gpus 1 \
+    --contexts 8192,32768,114688 --generation-tokens 256 \
+    --repeats 1 --timeout 7200 --request-timeout 3600
+```
+
+### Validation
+
+Against source snapshot `a7b98a607dd2` with the earlier 196k F16 and
+paired-vision benchmark overlays applied, 84 focused tests passed; three
+CLI-dependent tests were deselected because kwconf is unavailable. Offline
+tests used a temporary external ubelt.Path.appdir stand-in and disabled the
+default xdoctest option. The generated endpoint matches the tested projector
+editor recipe, renders Compose and gateway metadata, obeys the RAM and GPU
+suggestion gates, and remains explicitly importable outside those gates.
+Import is additive/idempotent and refuses a conflicting local GPU pin.
+Ten simulated discovery cases comparing the old and new registry found no
+changes to preexisting endpoint definitions. No live GPU or Pi invocation
+was repeated in the overlay environment.

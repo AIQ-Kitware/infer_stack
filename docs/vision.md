@@ -35,43 +35,40 @@ advertise `true`. No projector is automatically downloaded based solely on
 metadata. KubeAI receives the capability metadata, not a new llama.cpp
 launcher. The interactive TUI remains text-only in this change.
 
-## Toothbrush Qwen4 example: keep the text baseline
+## Measured Qwen4 profile on a 24 GiB GPU
 
-Clone the measured 128K FP16 eager endpoint under a separate alias. Check
-the pinned projector URL before registering it (the exact revision and
-server flags need verification on the host). If it is absent, locate the
-matching projector at the same revision rather than silently using a
-projector from main.
+The bundled `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision`
+profile uses the same UD-IQ4_XS weights, pinned llama.cpp CUDA image and
+revision-specific cache as the text-only Qwen4 eager variants. It loads the
+revision-pinned F16 projector (`--mmproj-url`), leaves normal GPU projector
+offload enabled, sets F16 K/V with Flash Attention, and uses one slot at
+131072 tokens. Import it directly; no cloning or local projector edit is needed.
 
 ```bash
-SRC=qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager
-MODEL="${SRC}-vision"
-PROJECTOR=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf
-curl -fIL "$PROJECTOR"  # stop if unavailable
-
-python - "$SRC" "$MODEL" "$PROJECTOR" <<'PY'
-import sys
-import subprocess
-import yaml
-from infer_stack.vision import projector_edit
-src, dst, projector = sys.argv[1:]
-raw = subprocess.check_output(['infer-stack', 'catalog', 'endpoint', 'show', src], text=True)
-entry = projector_edit(yaml.safe_load(raw)[src], projector)
-entry['served_name'] = dst
-entry.setdefault('placement', {})['gpu_indices'] = [1]
-subprocess.run(['infer-stack', 'catalog', 'endpoint', 'add', dst, '--yaml', '-'],
-               input=yaml.safe_dump(entry, sort_keys=False), text=True, check=True)
-PY
+MODEL=qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision
+infer-stack catalog import "$MODEL" --backend compose
+infer-stack catalog endpoint show "$MODEL"
 ```
 
-The FP16 eager text endpoint used 21.96 GiB sampled peak VRAM in the
-previous benchmark. A projector plus image buffers adds memory; startup
-success alone does not establish GPU residency. Check free host RAM, active
-swapping, GPU residency and llama.cpp logs. If projector offload is needed,
-use a distinct CPU-projector alias or release the current lease before
-editing. Do not disturb unrelated GPU 0 workloads. Do not infer the fit of
-256K vision from a text-only run. Use the existing Q8 128K alias as the
-source only if you explicitly want a Q8 comparison.
+The profile appears in normal hardware-aware suggestions for eligible
+Ampere-or-newer GPUs with at least 23.9 GiB VRAM and 40 GiB available host RAM.
+The host RAM threshold is advisory, not a measured minimum or a reservation.
+Explicit import remains available outside those suggestion conditions. The
+profile does not hardcode Toothbrush's GPU index; use `--allowed-gpus 1` for
+that experiment. Existing local endpoint entries are not overwritten; if you
+already registered this alias, inspect its saved definition instead of importing
+it over local edits. The text-only siblings remain unchanged.
+
+On December 7, 2026, Toothbrush GPU 1 (RTX 3090, PCIe Gen3 x2) passed both
+color recognition checks and all 18 paired text/image performance trials at
+8K, 32K and 112K target input lengths. Peak sampled VRAM was 22.66 GiB;
+median paired image/text streaming throughput changed by +0.29%. See the
+[benchmark results](benchmark.md#qwen4-128k-f16-vision-on-toothbrush) and
+[Qwen4 guide](qwen4.md#128k-f16-eager-with-vision-on-a-24-gib-gpu).
+Check free host RAM, active swapping and llama.cpp logs before interpreting
+performance. If GPU fitting becomes a problem, use a distinct CPU-projector
+alias or release the current lease before editing. Neither 196k F16 vision
+nor 256K vision is validated by these measurements.
 
 ## Recognition smoke test
 

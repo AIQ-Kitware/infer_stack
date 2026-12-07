@@ -194,8 +194,9 @@ def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):
     assert before.compat_key == after.compat_key
 
 
+VISION = IQ4_XS + '-128k-f16-eager-vision'
 EAGER = {IQ4_XS + '-128k-q8-eager', IQ4_XS + '-256k-eager',
-         IQ4_XS + '-196k-f16-eager'}
+         IQ4_XS + '-196k-f16-eager', VISION}
 LAZY = {IQ4_XS, IQ4_XS + '-128k-q8', IQ4_XS + '-256k'}
 
 
@@ -302,3 +303,94 @@ def test_196k_f16_eager_matches_measured_recipe_and_gateway():
     entry = route.entry()
     assert entry['model_info']['supports_reasoning'] is True
     assert entry['litellm_params']['allowed_openai_params'] == ['reasoning_effort']
+
+
+def test_qwen4_vision_profile_matches_tested_projector_recipe():
+    from copy import deepcopy
+    from infer_stack.leasing.gateway import compose_catalog_route
+    from infer_stack.vision import projector_edit, projector_disabled
+
+    inv = simulate_inventory('2x24@8.6')
+    inv['host_memory'] = {'available_kib': 92 * 1024**2}
+    fragment = suggest_catalog(inv, all_models=True)
+    baseline = IQ4_XS + '-128k-q8-eager'
+    ref = fragment['endpoints'][baseline]
+    # Reconstruct the operator's tested recipe via the public projector editor.
+    projector = ('https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/'
+                 '85a51187d937d87d799be9a10fa30732ee31432c/mmproj-F16.gguf')
+    expected = projector_edit(ref, projector)
+    expected['runtime']['env'].update(LLAMA_ARG_CACHE_TYPE_K='f16',
+                                     LLAMA_ARG_CACHE_TYPE_V='f16')
+    ep = fragment['endpoints'][VISION]
+    assert ep == expected
+    assert ep['placement'] == {'weight_floor': False, 'min_vram_gib': 23.9}
+    assert ep['model'] == IQ4_XS
+    assert fragment['models'][IQ4_XS]['revision'] in projector
+    assert ep['runtime']['max_model_len'] == 131072
+    assert ep['runtime']['gpu_memory_utilization'] == 0.92
+    assert ep['runtime']['command'][-2:] == ['--mmproj-url', projector]
+    assert '--no-mmproj-offload' not in ep['runtime']['command']
+    assert not projector_disabled(ep['runtime'])
+    assert all('supports_vision' not in fragment['endpoints'][name]
+               and projector_disabled(fragment['endpoints'][name]['runtime'])
+               for name in (EAGER | LAZY) - {VISION})
+    catalog = Catalog.from_dict(fragment)
+    req = catalog.resolve_endpoint(VISION).to_request()
+    assert req.served['supports_vision'] is True
+    # Isolate projector identity from the difference in KV precision.
+    text_ep = deepcopy(ref)
+    text_ep['runtime']['env'].update(LLAMA_ARG_CACHE_TYPE_K='f16',
+                                     LLAMA_ARG_CACHE_TYPE_V='f16')
+    text_req = Catalog.from_dict({'models': fragment['models'],
+                                  'endpoints': {VISION: text_ep}}).resolve_endpoint(VISION).to_request()
+    assert req.compat_key != text_req.compat_key
+    deployment = Deployment('qwen4-vision-test', req.compat_key, req.engine,
+                            req.sharing, req.capacity, req.spec,
+                            {VISION: req.served}, DeploymentState.LIVE, 0, 0)
+    rendered = render_compose([deployment], {deployment.id: [1]},
+        images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
+        ports={'ollama': 11434}, state={'runtime': '/cache/runtime'})
+    service = rendered.compose['services'][f'llama-cpp-{VISION}']
+    command = service['command']
+    assert command[command.index('--ctx-size')+1] == '131072'
+    assert command[command.index('--alias')+1] == VISION
+    assert command[command.index('--mmproj-url')+1] == projector
+    assert '--no-mmproj' not in command
+    for key, value in ep['runtime']['env'].items():
+        assert service['environment'][key] == value
+    route = compose_catalog_route(VISION, req)
+    assert route.max_input_tokens == 131072
+    assert route.reasoning_efforts == ('none', 'low', 'high', 'xhigh')
+    assert route.entry()['model_info']['supports_vision'] is True
+    assert route.entry()['model_info']['supports_reasoning'] is True
+    rows = {r['name']: r for r in profile_choices(inv)}
+    assert rows[VISION]['modalities'] == 'text, image'
+    assert rows[VISION]['hardware_fit']
+    assert all(rows[name]['modalities'] == 'text' for name in (EAGER | LAZY) - {VISION})
+    cluster = {r['name']: r for r in profile_choices(inv, kubeai=True)}
+    assert not cluster[VISION]['backend_compatible']
+
+
+def test_qwen4_vision_explicit_import_remains_advisory_and_additive():
+    from infer_stack.leasing.catalog_edit import merge_catalog_fragment
+
+    inv = simulate_inventory('1x16@8.6')
+    inv['host_memory'] = {'available_kib': 14 * 1024**2}
+    assert VISION not in suggest_catalog(inv)['endpoints']
+    row = {r['name']: r for r in profile_choices(inv)}[VISION]
+    assert not row['hardware_fit']
+    assert row['modalities'] == 'text, image'
+    frag = endpoint_fragment(discovery_catalog(inv, include_unfitting=True), VISION)
+    assert frag == row['fragment']
+    assert frag['endpoints'][VISION]['supports_vision'] is True
+    assert 'gpu_indices' not in frag['endpoints'][VISION]['placement']
+    catalog, _ = merge_catalog_fragment({}, frag)
+    assert catalog['models'] == frag['models']
+    assert catalog['endpoints'] == frag['endpoints']
+    assert merge_catalog_fragment(catalog, frag) == (catalog, [])
+    # Toothbrush's locally registered alias may deliberately pin GPU 1.
+    # Import must not silently replace that operator choice.
+    catalog['endpoints'][VISION]['placement']['gpu_indices'] = [1]
+    with pytest.raises(ValueError, match='already exists and differs'):
+        merge_catalog_fragment(catalog, frag)
+    assert catalog['endpoints'][VISION]['placement']['gpu_indices'] == [1]

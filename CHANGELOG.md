@@ -2,6 +2,14 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Suggest the measured Qwen4 128K F16 eager vision profile
+
+- Bundle `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision` with the
+  revision-pinned F16 projector and F16 K/V cache, using the existing eager
+  hardware and host-memory suggestion gates. Keep text-only variants intact.
+- Propagate explicit per-variant vision metadata into catalog and discovery;
+  record all 18 paired Toothbrush benchmark observations and their limitations.
+
 ### Suggest the measured Qwen4 196k F16 eager profile
 
 - Add `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` with a 196608-token
