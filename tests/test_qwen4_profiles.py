@@ -194,7 +194,8 @@ def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):
     assert before.compat_key == after.compat_key
 
 
-EAGER = {IQ4_XS + '-128k-q8-eager', IQ4_XS + '-256k-eager'}
+EAGER = {IQ4_XS + '-128k-q8-eager', IQ4_XS + '-256k-eager',
+         IQ4_XS + '-196k-f16-eager'}
 LAZY = {IQ4_XS, IQ4_XS + '-128k-q8', IQ4_XS + '-256k'}
 
 
@@ -256,4 +257,48 @@ def test_eager_runtime_changes_only_loading_mode_and_publishes_reasoning(suffix,
     entry = compose_catalog_route(name, request).entry()
     assert entry['model_info']['supports_reasoning'] is True
     assert entry['model_info']['reasoning_effort_levels'] == ['none', 'low', 'high', 'xhigh']
+    assert entry['litellm_params']['allowed_openai_params'] == ['reasoning_effort']
+
+
+def test_196k_f16_eager_matches_measured_recipe_and_gateway():
+    from infer_stack.leasing.gateway import compose_catalog_route
+
+    inv = simulate_inventory('1x24@8.6')
+    inv['host_memory'] = {'available_kib': 92 * 1024**2}
+    name = IQ4_XS + '-196k-f16-eager'
+    baseline = IQ4_XS + '-256k-eager'
+    catalog = Catalog.from_dict(suggest_catalog(inv))
+    req = catalog.resolve_endpoint(name).to_request()
+    ref = catalog.resolve_endpoint(baseline).to_request()
+    runtime = req.spec['runtime']
+    expected_env = {**ref.spec['runtime']['env'],
+                    'LLAMA_ARG_CACHE_TYPE_K': 'f16',
+                    'LLAMA_ARG_CACHE_TYPE_V': 'f16'}
+    assert runtime == {**ref.spec['runtime'], 'max_model_len': 196608,
+                       'env': expected_env}
+    assert runtime['env']['LLAMA_ARG_FLASH_ATTN'] == 'on'
+    assert req.capacity['max_model_len'] == 196608
+    assert req.spec['placement'] == ref.spec['placement']
+    assert req.spec['placement']['min_vram_gib'] == 23.9
+    assert req.spec['placement']['weight_floor'] is False
+    assert req.spec['revision'] == ref.spec['revision']
+    assert req.compat_key != ref.compat_key
+    deployment = Deployment('qwen4-f16-test', req.compat_key, req.engine,
+                            req.sharing, req.capacity, req.spec,
+                            {name: req.served}, DeploymentState.LIVE, 0, 0)
+    rendered = render_compose([deployment], {deployment.id: [0]},
+        images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
+        ports={'ollama': 11434}, state={'runtime': '/cache/runtime'})
+    service = rendered.compose['services'][f'llama-cpp-{name}']
+    command = service['command']
+    assert command[command.index('--ctx-size')+1] == '196608'
+    assert command[command.index('--alias')+1] == name
+    assert command[command.index('--lazy-mode')+1] == 'off'
+    assert command[command.index('--fit')+1] == 'on'
+    assert {k: service['environment'][k] for k in expected_env} == expected_env
+    route = compose_catalog_route(name, req)
+    assert route.max_input_tokens == 196608
+    assert route.reasoning_efforts == ('none', 'low', 'high', 'xhigh')
+    entry = route.entry()
+    assert entry['model_info']['supports_reasoning'] is True
     assert entry['litellm_params']['allowed_openai_params'] == ['reasoning_effort']

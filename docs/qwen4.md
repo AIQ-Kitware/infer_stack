@@ -15,6 +15,7 @@ The native BF16 profile served requests through infer-stack on one RTX PRO
 | `qwen4-35b-a3b-unsloth-iq4-xs-128k-q8` | UD-IQ4_XS, lazy, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer | 131072 |
 | `qwen4-35b-a3b-unsloth-iq4-xs-256k` | UD-IQ4_XS, lazy, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer | 262144 |
 | `qwen4-35b-a3b-unsloth-iq4-xs-128k-q8-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 131072 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` | UD-IQ4_XS, eager, F16 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 196608 |
 | `qwen4-35b-a3b-unsloth-iq4-xs-256k-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 262144 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
@@ -45,7 +46,7 @@ kernels can take time. Acquisition uses the usual GPU placement and generation
 readiness path. Release its printed lease ID when finished, or use `infer-stack
 run --endpoint NAME --timeout 7200 --ttl 8h -- COMMAND` for a command-scoped lease.
 
-Native BF16 and the two eager IQ4_XS Q8 variants appear in normal suggestions
+Native BF16 and the three eager IQ4_XS variants appear in normal suggestions
 on matching hardware. The eager variants require a snapshot of at least 40 GiB
 of available host RAM for automatic recommendation. This is conservative
 headroom, not a measured minimum, allocation, or acquisition guarantee. The
@@ -197,7 +198,7 @@ For all Qwen4 profiles, the registry carries `weight_floor: false`, which become
 download would turn the host-resident n-gram table into an incorrect GPU-memory
 floor on later acquisitions. The explicit per-GPU VRAM requirement still applies.
 
-## Prefer the eager Q8 profiles with adequate host RAM
+## Prefer eager profiles with adequate host RAM
 
 The December 5 experiments established that host RAM pressure can dominate
 Qwen4 inference even when all generation succeeds and GPU VRAM is sufficient.
@@ -233,6 +234,37 @@ GPU class, or with all memory pressure levels. The exact reproducibility
 conditions, earlier confounded runs and unresolved issues are recorded in
 [the benchmark journal](../dev/journals/gpt-6.2-qwen4-memory.md) and
 [the benchmark comparison](benchmark.md#qwen4-host-memory-residency).
+
+## 196k F16 eager on a 24 GB GPU
+
+The December 7 Namek run validated a 196,608-token (192 Ki-token) allocation
+with F16 K/V, Flash Attention, and the same eager mmap command, pinned
+UD-IQ4_XS weights, image and automatic fitting as the 256K Q8 eager profile.
+All 15 trials succeeded on one RTX 3090 at PCIe Gen3 x16, reaching 189,340
+input tokens. Sampled peak VRAM was 23,170 MiB (22.63 GiB). The 8K fresh
+request streamed at 84.25 tok/s, versus 67.79 tok/s at the 184K target;
+the largest extended-prefix request started in 1.07 s and streamed at
+70.37 tok/s. See [the benchmark comparison](benchmark.md#qwen4-196k-f16-eager-on-namek).
+
+This variant is included in normal hardware-aware suggestions, under the
+same advisory 40 GiB available-host-RAM gate as the eager Q8 profiles. The
+196k alias denotes the exact 196608-token window, not F16 model weights.
+Choose it when F16 KV is desired and the smaller window is sufficient;
+retain Q8 for its larger context or lower KV allocation. No quality
+advantage from F16 has been established, and the export lacks contemporaneous
+host-memory and GPU layer-offload measurements.
+
+```bash
+ep=qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager
+infer-stack catalog import "$ep" --backend compose
+infer-stack benchmark run "$ep" --backend compose --allowed_gpus 0 \
+    --contexts 8192,32768,114688,163840,188416 --generation_tokens 256 \
+    --repeats 1 --timeout 7200 --request_timeout 3600
+```
+
+If the endpoint was already registered locally, inspect its saved definition;
+normal suggestions do not overwrite existing endpoint settings. Set clients
+to the exact 196608-token context and budget completions within that window.
 
 ## Validation scope
 

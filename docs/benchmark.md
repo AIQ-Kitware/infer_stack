@@ -153,6 +153,35 @@ configuration identity; compare observations with similar memory conditions
 rather than blindly aggregating them. See the
 [developer journal](../dev/journals/gpt-6.2-qwen4-memory.md) for run details.
 
+## Qwen4 196k F16 eager on Namek
+
+On December 7, 2026, a 196608-token F16 K/V eager configuration completed all
+15 trials on Namek's RTX 3090 (observed PCIe Gen3 x16). The same pinned
+UD-IQ4_XS weights and llama.cpp image were used as for the earlier eager Q8
+experiments. Acquisition took 40.8 s; peak sampled GPU memory was 23,170 MiB
+(22.63 GiB). The synthetic-code-review-v1 workload used one repeat per phase,
+256 completion tokens, temperature 0 and no explicit reasoning effort.
+Each throughput/TTFT cell is fresh / exact-prefix / extended-prefix.
+
+| Target tokens | Stream tok/s | TTFT (s) |
+|---:|---:|---:|
+| 8192 | 84.25 / 83.95 / 85.23 | 5.33 / 0.13 / 0.75 |
+| 32768 | 80.66 / 80.62 / 81.89 | 21.77 / 0.15 / 0.79 |
+| 114688 | 74.58 / 73.27 / 74.44 | 79.03 / 0.22 / 0.91 |
+| 163840 | 69.26 / 69.00 / 69.45 | 116.36 / 0.28 / 0.95 |
+| 188416 | 67.79 / 69.18 / 70.37 | 135.37 / 0.32 / 1.07 |
+
+The largest extended-prefix request had 189,340 input tokens, of which
+188,496 were reported cached. At 8K, the earlier 256K Q8 eager run on Namek
+streamed 97.84 tok/s fresh with a 3.12 s TTFT, versus 84.25 tok/s and 5.33 s
+for this F16 run. Peak sampled VRAM was similar (22.65 versus 22.63 GiB).
+This is a comparison of complete configurations, not a controlled precision
+experiment: context allocation differs, and the F16 export does not contain
+contemporaneous available-RAM or swap measurements. Neither reasoning quality
+nor long-generation reliability was tested. The
+[developer journal](../dev/journals/gpt-6.2-qwen4-memory.md) records the
+report identity, measurements and reproduction command.
+
 ## Portable records and reports
 
 The default append-only JSONL file is

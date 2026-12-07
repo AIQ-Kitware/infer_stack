@@ -2,6 +2,14 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Suggest the measured Qwen4 196k F16 eager profile
+
+- Add `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` with a 196608-token
+  window and F16 K/V cache to normal hardware-aware suggestions, using the
+  existing eager loading recipe and advisory available-RAM gate. Preserve
+  all previous profiles and local catalog settings.
+- Record the successful Namek 15-trial benchmark and its measurement limits.
+
 ### Configure and test vision endpoints
 
 - Declare optional `supports_vision` metadata per chat endpoint and propagate

@@ -205,3 +205,97 @@ and configuration, recomputed peak GiB and stream-rate change, and verified
 an append-only journal patch against source snapshot `e11147222318`.
 The raw report remains external, as with earlier experiments. No live GPU
 benchmark was rerun; no code tests are needed for this documentation change.
+
+## 2026-12-07 11:51:29 -0500
+
+User intent: promote the measured Namek 196k F16 KV-cache endpoint to a
+bundled default-suggested profile and record the experiment alongside the
+previous Qwen4 memory-residency results. Model: GPT-6.2 (thinking effort/config
+not independently exposed).
+
+### Measured result: Namek GPU 0, 196k F16 eager
+
+Source: `913934dc6c4d4f1386f1a16df682e26f.zip`, run
+`913934dc6c4d4f1386f1a16df682e26f`, configuration `831e205acbfae6aa`;
+SHA-256 `2d7fc6ca8e8ca63c6f9b04588d5671c77bc5d9472da708fef6eb7c836d3e412e`.
+Read `summary.csv`, `configurations.json` and `report.md` from the archive.
+Infer-stack 0.7.4, endpoint `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager`;
+RTX 3090 at `00000000:03:00.0`, driver 615.71.10, Xeon E5-2620 v4,
+32 logical CPUs, 148431036 KiB installed RAM. Every trial observed PCIe
+Gen3 x16. Configured image digest and model revision match the earlier
+Qwen4 eager runs. The user supplied the saved endpoint YAML: 196608 tokens,
+UD-IQ4_XS weights, F16 K/V, Flash Attention, eager mmap, automatic fitting,
+one slot and batch/ubatch 512/256. The report's runtime digest is
+`sha256:994c313031000eef97bef213471d219dc0c5e85aafe97925153dcd54286862e3`.
+This identifies configured provenance, not independently attested weights,
+KV allocation or GPU layer residency.
+
+One repeat per target/phase, synthetic-code-review-v1, 256 completion tokens,
+OpenAI SSE, temperature 0 and no explicit reasoning effort. All 15 trials
+succeeded; no failures, skips or endpoint/release issues; acquisition 40.8 s.
+Each cell is **fresh / exact-prefix / extended-prefix**.
+
+| Target tokens | Stream tok/s | TTFT (s) | End-to-end tok/s |
+|---:|---:|---:|---:|
+| 8192 | 84.25 / 83.95 / 85.23 | 5.33 / 0.13 / 0.75 | 30.42 / 79.41 / 67.30 |
+| 32768 | 80.66 / 80.62 / 81.89 | 21.77 / 0.15 / 0.79 | 10.27 / 77.15 / 64.58 |
+| 114688 | 74.58 / 73.27 / 74.44 | 79.03 / 0.22 / 0.91 | 3.10 / 68.16 / 58.19 |
+| 163840 | 69.26 / 69.00 / 69.45 | 116.36 / 0.28 / 0.95 | 2.13 / 63.44 / 54.70 |
+| 188416 | 67.79 / 69.18 / 70.37 | 135.37 / 0.32 / 1.07 | 1.84 / 62.89 / 53.80 |
+
+Actual fresh prompts: 8198, 32828, 114905, 164214 and 188756 tokens.
+At the largest target, the exact request reused 188752 tokens and the
+extended request reused 188496 of 189340 input tokens. Fresh throughput
+declined about 19.5% from 8K to 184K. Peak sampled VRAM was 23170 MiB
+(22.63 GiB); this is not an allocator high-water mark. The earlier Namek
+256K Q8 ample-RAM run peaked at 23196 MiB (22.65 GiB) and streamed 97.84
+fresh tok/s at 8K with 3.12 s TTFT, versus 84.25 tok/s and 5.33 s here.
+The F16 8K rate is about 13.9% lower, but differing context allocations,
+unknown contemporaneous MemAvailable/swap in this F16 export and unrecorded
+layer offload prevent attribution to KV precision alone. Compare identical
+context sizes with recorded memory pressure to isolate precision. The
+short completion budget and synthetic workload establish feasibility and
+throughput, not reasoning quality or long-running Pi reliability.
+
+### Profile promotion and validation
+
+Add the existing alias `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` as a
+variant of the pinned IQ4_XS model. Reuse the eager command anchor and
+change only the Q8 variant's context and K/V types. Preserve the model
+cache directory, image, 23.9 GiB per-GPU floor, `weight_floor: false` and
+native reasoning metadata. The user's local GPU-0 placement is not a
+portable constraint: let the normal hardware selection choose the GPU.
+Keep the existing 40 GiB MemAvailable recommendation gate, as a heuristic
+rather than a measured minimum or runtime reservation. Interpret "default
+profile" as normal hardware-aware suggestions, not replacing the current
+Q8 aliases, overwriting local catalog entries or changing the Pi default.
+The 196608 allocation is the exact window; the weights remain IQ4_XS.
+
+The result supports promoting the configuration without assuming that F16
+is intrinsically better. Prefer a separate alias so the serving compatibility
+key distinguishes the configurations and users can repeat controlled tests.
+Reuse the existing runtime metadata path rather than adding special-case
+launcher code. Update the Qwen4 guide, benchmark comparison and changelog;
+keep the raw report external with its archive hash and run ID recorded here.
+
+Reproduction on Namek (Compose):
+
+```sh
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager --backend compose
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager \
+    --backend compose --allowed_gpus 0 \
+    --contexts 8192,32768,114688,163840,188416 --generation_tokens 256 \
+    --repeats 1 --timeout 7200 --request_timeout 3600
+```
+
+Validation against source snapshot `a7b98a607dd2`: independently parsed all
+15 CSV rows and cross-checked the configuration and report. 61 focused
+profile, suggestion and discovery tests passed; 3 CLI-dependent tests were
+deselected (kwconf absent). A temporary external ubelt.Path.appdir shim and
+`-o addopts=''` were needed because ubelt and xdoctest are unavailable.
+The broader suggestion/discovery/Compose/profile run had 169 passes, 4 skips
+and 7 failures: 5 missing-kwconf imports and 2 Compose convergence assertions
+that also failed with the original unmodified registry in the same test
+environment. No live GPU or gateway invocation was repeated. The regression
+checks confirm the generated context, eager command, cache type, placement,
+compatibility identity and gateway metadata.
