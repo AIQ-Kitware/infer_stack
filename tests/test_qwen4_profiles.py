@@ -195,8 +195,10 @@ def test_import_upgrades_legacy_engine_label_without_changing_launch(tmp_path):
 
 
 VISION = IQ4_XS + '-128k-f16-eager-vision'
+VISION_LONG = IQ4_XS + '-196k-q8-eager-vision'
+VISION_PROFILES = {VISION, VISION_LONG}
 EAGER = {IQ4_XS + '-128k-q8-eager', IQ4_XS + '-256k-eager',
-         IQ4_XS + '-196k-f16-eager', VISION}
+         IQ4_XS + '-196k-f16-eager'} | VISION_PROFILES
 LAZY = {IQ4_XS, IQ4_XS + '-128k-q8', IQ4_XS + '-256k'}
 
 
@@ -333,7 +335,7 @@ def test_qwen4_vision_profile_matches_tested_projector_recipe():
     assert not projector_disabled(ep['runtime'])
     assert all('supports_vision' not in fragment['endpoints'][name]
                and projector_disabled(fragment['endpoints'][name]['runtime'])
-               for name in (EAGER | LAZY) - {VISION})
+               for name in (EAGER | LAZY) - VISION_PROFILES)
     catalog = Catalog.from_dict(fragment)
     req = catalog.resolve_endpoint(VISION).to_request()
     assert req.served['supports_vision'] is True
@@ -366,31 +368,80 @@ def test_qwen4_vision_profile_matches_tested_projector_recipe():
     rows = {r['name']: r for r in profile_choices(inv)}
     assert rows[VISION]['modalities'] == 'text, image'
     assert rows[VISION]['hardware_fit']
-    assert all(rows[name]['modalities'] == 'text' for name in (EAGER | LAZY) - {VISION})
+    assert all(rows[name]['modalities'] == 'text' for name in (EAGER | LAZY) - VISION_PROFILES)
     cluster = {r['name']: r for r in profile_choices(inv, kubeai=True)}
     assert not cluster[VISION]['backend_compatible']
 
 
-def test_qwen4_vision_explicit_import_remains_advisory_and_additive():
+@pytest.mark.parametrize('alias', sorted(VISION_PROFILES))
+def test_qwen4_vision_explicit_import_remains_advisory_and_additive(alias):
     from infer_stack.leasing.catalog_edit import merge_catalog_fragment
 
     inv = simulate_inventory('1x16@8.6')
     inv['host_memory'] = {'available_kib': 14 * 1024**2}
-    assert VISION not in suggest_catalog(inv)['endpoints']
-    row = {r['name']: r for r in profile_choices(inv)}[VISION]
+    assert alias not in suggest_catalog(inv)['endpoints']
+    row = {r['name']: r for r in profile_choices(inv)}[alias]
     assert not row['hardware_fit']
     assert row['modalities'] == 'text, image'
-    frag = endpoint_fragment(discovery_catalog(inv, include_unfitting=True), VISION)
+    frag = endpoint_fragment(discovery_catalog(inv, include_unfitting=True), alias)
     assert frag == row['fragment']
-    assert frag['endpoints'][VISION]['supports_vision'] is True
-    assert 'gpu_indices' not in frag['endpoints'][VISION]['placement']
+    assert frag['endpoints'][alias]['supports_vision'] is True
+    assert 'gpu_indices' not in frag['endpoints'][alias]['placement']
     catalog, _ = merge_catalog_fragment({}, frag)
     assert catalog['models'] == frag['models']
     assert catalog['endpoints'] == frag['endpoints']
     assert merge_catalog_fragment(catalog, frag) == (catalog, [])
     # Toothbrush's locally registered alias may deliberately pin GPU 1.
     # Import must not silently replace that operator choice.
-    catalog['endpoints'][VISION]['placement']['gpu_indices'] = [1]
+    catalog['endpoints'][alias]['placement']['gpu_indices'] = [1]
     with pytest.raises(ValueError, match='already exists and differs'):
         merge_catalog_fragment(catalog, frag)
-    assert catalog['endpoints'][VISION]['placement']['gpu_indices'] == [1]
+    assert catalog['endpoints'][alias]['placement']['gpu_indices'] == [1]
+
+
+def test_qwen4_196k_q8_vision_matches_measured_overrides():
+    from copy import deepcopy
+    from infer_stack.leasing.gateway import compose_catalog_route
+
+    inv = simulate_inventory('2x24@8.6')
+    inv['host_memory'] = {'available_kib': 92 * 1024**2}
+    fragment = suggest_catalog(inv, all_models=True)
+    base = fragment['endpoints'][VISION]
+    expected = deepcopy(base)
+    expected['runtime']['max_model_len'] = 196608
+    expected['runtime']['env'].update(LLAMA_ARG_CACHE_TYPE_K='q8_0',
+                                      LLAMA_ARG_CACHE_TYPE_V='q8_0')
+    ep = fragment['endpoints'][VISION_LONG]
+    assert ep == expected
+    assert 'gpu_indices' not in ep['placement']
+    catalog = Catalog.from_dict(fragment)
+    req = catalog.resolve_endpoint(VISION_LONG).to_request()
+    ref = catalog.resolve_endpoint(VISION).to_request()
+    assert req.capacity['max_model_len'] == 196608
+    assert req.compat_key != ref.compat_key
+    assert req.served['supports_vision'] is True
+    deployment = Deployment('qwen4-long-vision-test', req.compat_key, req.engine,
+                            req.sharing, req.capacity, req.spec,
+                            {VISION_LONG: req.served}, DeploymentState.LIVE, 0, 0)
+    rendered = render_compose([deployment], {deployment.id: [1]},
+        images={'vllm': 'vllm:test', 'litellm': 'litellm:test', 'ollama': 'ollama:test'},
+        ports={'ollama': 11434}, state={'runtime': '/cache/runtime'})
+    service = rendered.compose['services'][f'llama-cpp-{VISION_LONG}']
+    command = service['command']
+    assert command[command.index('--ctx-size') + 1] == '196608'
+    assert command[command.index('--alias') + 1] == VISION_LONG
+    assert command[command.index('--mmproj-url') + 1].endswith('/mmproj-F16.gguf')
+    assert '--no-mmproj' not in command and '--no-mmproj-offload' not in command
+    assert command[command.index('--lazy-mode') + 1] == 'off'
+    assert command[command.index('--fit') + 1] == 'on'
+    for key, value in ep['runtime']['env'].items():
+        assert service['environment'][key] == value
+    route = compose_catalog_route(VISION_LONG, req)
+    assert route.max_input_tokens == 196608
+    assert route.reasoning_efforts == ('none', 'low', 'high', 'xhigh')
+    assert route.entry()['model_info']['supports_vision'] is True
+    rows = {r['name']: r for r in profile_choices(inv)}
+    assert rows[VISION_LONG]['modalities'] == 'text, image'
+    assert rows[VISION_LONG]['hardware_fit']
+    cluster = {r['name']: r for r in profile_choices(inv, kubeai=True)}
+    assert not cluster[VISION_LONG]['backend_compatible']

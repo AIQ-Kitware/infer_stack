@@ -24,6 +24,11 @@ Use the shared `infer_stack._log` logger for operational progress, warnings,
 and failures (configure it at CLI entry points). Do not print pseudo-ERROR
 messages to stdout or stderr. Reserve stdout for results, summaries, artifact
 paths, and machine-readable output; unsuccessful runs must exit nonzero.
+Use `infer_stack._terminal.print_artifact_path` for human-readable artifact
+locations (Rich links on terminals, plain absolute paths when redirected).
+Do not emit terminal escapes in JSON, invent artifact paths, or announce a
+performance report before successful measurements exist. See `docs/qwen4.md`
+for the measured 128K F16 and 196k Q8 vision profiles and their tradeoffs.
 
 
 ## Developer journal

@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .._log import logger
+from .._terminal import print_artifact_path
 from . import bundle, campaign, ledger, report, runner
 
 
@@ -40,7 +41,7 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
         nonlocal live_announced
         live = publisher.record(row)
         if live is not None and not live_announced:
-            print(f'Live report: {live}', flush=True)
+            print_artifact_path('Live report', live)
             live_announced = True
 
     reused = []
@@ -53,7 +54,8 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
         sources = catalog_sources(controller.backend.catalog)
     planned = []
     temporary_aliases = set()
-    print(f'Benchmark {suite_name} / {run_id}\nAppend-only ledger: {path}', flush=True)
+    print(f'Benchmark {suite_name} / {run_id}', flush=True)
+    print_artifact_path('Append-only ledger', path)
     try:
         with cancellation_signals():
             # Record intended coverage before attempting any acquisition. A
@@ -171,7 +173,8 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                 partial = state != 'Finished'
                 final = publisher.finish(records, state=state)
                 if final is not None:
-                    print(f'{"Partial report" if partial else "Report"}: {final}', flush=True)
+                    print_artifact_path('Partial report' if partial else 'Report', final)
+                    print_artifact_path('Report directory', Path(final).parent)
                 else:
                     failures += 1
                     partial = True
@@ -179,7 +182,7 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                         state = 'Finished with failures'
                 if archive is not None:
                     exported = bundle.write_archive(archive, records, plan=plan, state=state, run_id=run_id)
-                    print(f'{"Partial archive" if partial else "Archive"}: {exported}', flush=True)
+                    print_artifact_path('Partial archive' if partial else 'Archive', exported)
                 if partial:
                     logger.error('Benchmark {}; partial measurements retained in {}.', state.lower(), path)
         except Exception as exc:

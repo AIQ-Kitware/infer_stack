@@ -35,7 +35,7 @@ advertise `true`. No projector is automatically downloaded based solely on
 metadata. KubeAI receives the capability metadata, not a new llama.cpp
 launcher. The interactive TUI remains text-only in this change.
 
-## Measured Qwen4 profile on a 24 GiB GPU
+## Measured Qwen4 profiles on a 24 GiB GPU
 
 The bundled `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision`
 profile uses the same UD-IQ4_XS weights, pinned llama.cpp CUDA image and
@@ -67,8 +67,21 @@ median paired image/text streaming throughput changed by +0.29%. See the
 [Qwen4 guide](qwen4.md#128k-f16-eager-with-vision-on-a-24-gib-gpu).
 Check free host RAM, active swapping and llama.cpp logs before interpreting
 performance. If GPU fitting becomes a problem, use a distinct CPU-projector
-alias or release the current lease before editing. Neither 196k F16 vision
-nor 256K vision is validated by these measurements.
+alias or release the current lease before editing. The larger 196k F16 vision configuration had much slower prefill on this
+host; 256K vision remains unmeasured. The corrected 196k Q8/Q8 run passed
+all 30 paired trials, so the longer-context profile is available as a separate
+bundled alias. Use the 128K F16 variant for routine work when preserving KV
+precision matters; the throughput tests do not establish Q8 reasoning
+reliability or visual quality.
+
+```bash
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision --backend compose
+infer-stack acquire qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision \
+    --backend compose --allowed-gpus 1 --timeout 7200
+```
+
+Use an available local GPU; GPU 1 is the Toothbrush example. See the
+[196k Q8 benchmark](benchmark.md#qwen4-196k-q8-vision-on-toothbrush).
 
 ## Recognition smoke test
 

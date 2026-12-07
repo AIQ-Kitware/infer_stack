@@ -52,7 +52,13 @@ use `infer-stack doctor` for runtime failures. The command logs at ERROR
 severity through infer-stack's shared stderr logger and exits nonzero.
 On a terminal the ERROR level is red; redirected stderr and `NO_COLOR`
 use plain text. `INFER_STACK_LOG_LEVEL` controls operational verbosity.
-Successful trial summaries, report/ZIP paths and JSON output remain on stdout. Failure-only runs keep their diagnostic records
+Successful trial summaries, report/ZIP paths and JSON output remain on stdout.
+On a compatible interactive terminal the artifact paths (including the report
+directory) are clickable Rich file hyperlinks. Ctrl+click the `Live report`
+when it appears or `Archive` when the run finishes; ordinary redirected output
+contains only the absolute paths, with no escape sequences. Links target the
+host running infer-stack, not an automatically mounted SSH filesystem.
+Failure-only runs keep their diagnostic records
 in the ledger, not in an automatically generated empty performance report or
 ZIP. The ledger (and any explicit export) retains the failure classification
 but not arbitrary admission error text, which may include private runtime

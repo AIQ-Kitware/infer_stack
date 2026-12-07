@@ -2,6 +2,15 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Qwen4 196k Q8 vision and clickable benchmark artifacts
+
+- Bundle the measured `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision`
+  profile, retaining the 128K F16 daily-use alternative. Record the corrected
+  30-trial run and preserve the earlier mixed-precision result separately.
+- Print benchmark ledger, live/final HTML, report directory and ZIP locations
+  as Rich file hyperlinks on interactive terminals, with plain absolute paths
+  on redirected stdout. Apply the same presentation to offline report/export.
+
 ### Portable benchmark campaigns
 
 - Preserve all repeated `--set` assignments in benchmark and catalog commands,

@@ -191,7 +191,7 @@ def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, b
     assert 'Benchmark produced no successful inference trials' in errors
     assert any('infer-stack benchmark export --run-id refused' in msg for level, msg in benchmark_logs if level == 'INFO')
     assert 'GPU placement refused' not in out and 'gpus [1] already in use' not in out
-    assert not any(label in out for label in ('Live report:', 'Report:', 'Archive:'))
+    assert not any(label in out for label in ('Live report:', 'Report:', 'Archive:', 'Report directory:'))
     assert not (f.path / 'refused').exists()
     assert not (f.path / 'refused.zip').exists()
     records = ledger.read([f.path / 'ledger.jsonl'])
@@ -242,6 +242,7 @@ def test_partial_results_retained_but_run_fails(run_campaign, capsys, benchmark_
     out = capsys.readouterr().out
     assert 'Live report:' in out
     assert 'Partial report:' in out and 'Partial archive:' in out
+    assert 'Report directory:' in out
     assert any('Benchmark finished with failures' in msg for level, msg in benchmark_logs if level == 'ERROR')
     assert (f.path / 'partial' / 'report.html').exists()
     records = bundle.read_archive(f.path / 'partial.zip')
@@ -282,6 +283,7 @@ def test_interrupt_after_measurement_keeps_partial_results(run_campaign, capsys,
         f.run('interrupt-partial', request_fn=interrupt)
     out = capsys.readouterr().out
     assert 'Partial report:' in out and 'Partial archive:' in out
+    assert 'Report directory:' in out
     assert any('Benchmark interrupted' in msg for level, msg in benchmark_logs if level == 'ERROR')
     assert report.has_measurements(bundle.read_archive(f.path / 'interrupt-partial.zip'))
     assert len([c for c in f.calls if c[0] == 'release']) == 1
@@ -361,3 +363,31 @@ def test_new_recipe_on_clean_host(tmp_path):
     ctl.release_leases([outcome.lease.id], evict=True)
     ctl.commit_route_prune(RoutePlan(dropped=[c.endpoint.alias]))
     assert ctl.backend.catalog is None or c.endpoint.alias not in ctl.backend.catalog.endpoints
+
+
+def test_campaign_prints_clickable_artifacts(run_campaign, monkeypatch):
+    import io
+    import sys
+
+    class TTY(io.StringIO):
+        def isatty(self):
+            return True
+
+    f = run_campaign
+    f.config.final_report_only = False
+    f.cases[:] = f.cases[:1]
+    out = TTY()
+    monkeypatch.setattr(sys, 'stdout', out)
+    monkeypatch.setenv('TERM', 'xterm-256color')
+    monkeypatch.delenv('TTY_COMPATIBLE', raising=False)
+    assert f.run('linked') == 0
+    text = out.getvalue()
+    html = f.path / 'linked' / 'report.html'
+    archive = f.path / 'linked.zip'
+    assert 'Live report: ' in text and 'Report: ' in text
+    assert 'Report directory: ' in text and 'Archive: ' in text
+    assert text.count(html.as_uri()) == 2
+    for path in (f.path / 'ledger.jsonl', html.parent, archive):
+        assert path.as_uri() + '\x1b\\' in text
+        assert path.exists()
+    assert html.is_file()

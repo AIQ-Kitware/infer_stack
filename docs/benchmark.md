@@ -252,9 +252,64 @@ startup. Keep the fast 131072 F16 vision variant for daily use on this host.
 The apparent 196608 Q8 run was actually 131072 with F16 K and Q8 V because
 repeated `--set` occurrences discarded earlier assignments. The mixed-cache
 row above is labeled by the resolved plan and is not evidence for 196k Q8.
+The subsequent corrected Q8/Q8 benchmark is reported below.
 The operator's anecdotal Q8 looping concern requires a separate behavioral
 benchmark. See the [journal](../dev/journals/gpt-6.2-qwen4-memory.md) for
 all measured requests, archive provenance and host pressure observations.
+
+## Qwen4 196k Q8 vision on Toothbrush
+
+The corrected December 7 long-context benchmark resolved 196608 tokens,
+`q8_0` for both K and V, and the same pinned F16 projector. The acquisition
+record agrees with the context in the plan. All 30 text/image trials and
+the release succeeded on Toothbrush GPU 1 (RTX 3090, PCIe Gen3 x2). One
+repeat, 256 output tokens, temperature 0, no explicit reasoning effort and
+the same 512x512 synthetic image as the earlier paired test. The earlier
+128K mixed-cache result is not relabeled.
+
+Each cell is text / image from the same deployment.
+
+| Target | Phase | TTFT (s) | Stream tok/s | End-to-end tok/s |
+|---:|---|---:|---:|---:|
+| 8192 | fresh | 3.223 / 3.465 | 95.34 / 93.16 | 43.28 / 41.18 |
+| 8192 | exact-prefix | 0.139 / 0.136 | 96.89 / 95.72 | 91.88 / 90.89 |
+| 8192 | extended-prefix | 0.514 / 0.513 | 96.53 / 93.77 | 80.74 / 78.86 |
+| 32768 | fresh | 13.134 / 13.519 | 80.37 / 81.33 | 15.68 / 15.36 |
+| 32768 | exact-prefix | 0.141 / 0.145 | 81.99 / 81.87 | 78.35 / 77.80 |
+| 32768 | extended-prefix | 0.547 / 0.588 | 82.02 / 82.04 | 69.74 / 68.95 |
+| 114688 | fresh | 50.486 / 51.829 | 56.10 / 51.44 | 4.65 / 4.51 |
+| 114688 | exact-prefix | 0.178 / 0.186 | 55.71 / 53.57 | 53.65 / 51.52 |
+| 114688 | extended-prefix | 0.679 / 0.704 | 55.75 / 42.30 | 48.56 / 37.93 |
+| 163840 | fresh | 76.771 / 77.079 | 47.19 / 47.51 | 3.11 / 3.10 |
+| 163840 | exact-prefix | 0.179 / 0.198 | 47.17 / 47.70 | 45.68 / 46.04 |
+| 163840 | extended-prefix | 0.716 / 0.721 | 47.08 / 47.65 | 41.63 / 42.04 |
+| 188416 | fresh | 92.475 / 91.119 | 42.86 / 43.85 | 2.60 / 2.64 |
+| 188416 | exact-prefix | 0.189 / 0.190 | 42.06 / 43.73 | 40.83 / 42.40 |
+| 188416 | extended-prefix | 0.756 / 0.753 | 37.61 / 43.85 | 33.87 / 38.89 |
+
+Readiness took 20.39 s; full run elapsed 10m 44s. Maximum actual input
+was 189432 tokens (image extended-prefix). Peak sampled VRAM was 23132 MiB
+for text and 23162 MiB for image (22.59 / 22.62 GiB). Minimum sampled
+available host RAM was 33.10 GiB; maximum per-trial CPU busy fraction
+computed over its sampled interval was 84.18% (system-wide, excluding iowait).
+The summed within-trial swap counter deltas were 13310 pages in and 1650 out
+(~52.0 / 6.4 MiB assuming 4 KiB pages). They do not measure all startup or
+between-trial activity, and are not attribution to the model.
+
+Relative to the partial 196k F16 vision run, Q8 fresh prefill was about
+7.6-9.0 times faster at matched targets, while decode at 184K was 42.86
+rather than 67.8 tok/s (text). This is a comparison across runs with different
+serving configurations and uncontrolled background load, not a controlled
+test of the precision or projector alone. Exact and extended cache reuse
+remained fast; no independent cold-image or reasoning-quality experiment
+was performed. The operator prefers F16 for routine work due to anecdotal
+Q8 looping. Use the measured Q8 profile when capacity is needed, not as a
+claim that it is behaviorally equivalent to F16.
+
+See [the journal](../dev/journals/gpt-6.2-qwen4-memory.md) for all
+raw trial metrics and archive identities. The new profile can be benchmarked
+with the native `--compare-vision --suite long-context` command; no overrides
+or manual endpoint cloning are needed.
 
 ## Portable records and reports
 
@@ -283,8 +338,15 @@ tokens (if available), and elapsed time after each successful request. Failed
 trials use ERROR logs, skipped trials use WARNING logs, and acquisition,
 workload and release progress use INFO logs. These share the normal infer-stack
 stderr logger (`INFER_STACK_LOG_LEVEL`, terminal color, `NO_COLOR`); successful
-measurements and artifact paths remain on stdout. No metrics are fabricated for
-missing API usage.
+measurements and artifact paths remain on stdout. On interactive terminals
+supporting OSC 8 hyperlinks (including Ctrl+click in compatible Linux
+terminals), the live HTML report, final report, report directory, ZIP and
+ledger paths are clickable local `file://` links. `benchmark report` and
+`benchmark export` use the same presentation. Visible labels are absolute
+paths; redirected stdout, pipes and dumb terminals receive plain text without
+escape sequences. The files live on the inference host; a terminal connected
+by SSH may not be able to open those files on the local desktop. No metrics
+are fabricated for missing API usage.
 
 Reports are replaced atomically per file. They are derived snapshots, not a
 second source of truth. A failed live report update warns without aborting the

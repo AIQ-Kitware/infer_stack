@@ -205,6 +205,7 @@ class BenchmarkReportCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         from ..benchmark import bundle, report
+        from .._terminal import print_artifact_path
         from .._log import configure_logging
 
         config = cls.cli(argv=argv, data=kwargs)
@@ -216,7 +217,9 @@ class BenchmarkReportCLI(_PathOverridesMixin):
             records = bundle.read_records(paths)
             if config.run_id:
                 records = [r for r in records if r['run_id'] == config.run_id]
-            print(f'Report: {report.write_report(records, destination)} ({len(records)} unique observations)')
+            result = report.write_report(records, destination)
+            print_artifact_path('Report', result, suffix=f' ({len(records)} unique observations)')
+            print_artifact_path('Report directory', Path(result).parent)
         except (OSError, ValueError, KeyError) as exc:
             logger.error('Benchmark report: {}', exc)
             raise SystemExit(1) from None
@@ -233,6 +236,7 @@ class BenchmarkExportCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         from ..benchmark import bundle
+        from .._terminal import print_artifact_path
         from .._log import configure_logging
 
         config = cls.cli(argv=argv, data=kwargs)
@@ -248,7 +252,8 @@ class BenchmarkExportCLI(_PathOverridesMixin):
                 records = [r for r in records if r['run_id'] == config.run_id]
             if not records:
                 raise ValueError('no matching observations')
-            print(f'Archive: {bundle.write_archive(destination, records, run_id=config.run_id)}')
+            result = bundle.write_archive(destination, records, run_id=config.run_id)
+            print_artifact_path('Archive', result)
         except (OSError, ValueError, KeyError) as exc:
             logger.error('Benchmark export: {}', exc)
             raise SystemExit(1) from None

@@ -1,8 +1,8 @@
 # Qwen4-35B-A3B
 
-For a separate vision-enabled profile, see [Vision-enabled endpoints](vision.md).
+For vision-enabled profiles and recognition checks, see [Vision-enabled endpoints](vision.md).
 
-The text-only profiles are available in **Browse models** and through exact
+The profiles are available in **Browse models** and through exact
 registry import. They use immutable model revisions and container image digests.
 The native BF16 profile served requests through infer-stack on one RTX PRO
 6000. The UD-IQ4_XS profile completed a short benchmark on one RTX 3090.
@@ -17,6 +17,8 @@ The native BF16 profile served requests through infer-stack on one RTX PRO
 | `qwen4-35b-a3b-unsloth-iq4-xs-128k-q8-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 131072 |
 | `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` | UD-IQ4_XS, eager, F16 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 196608 |
 | `qwen4-35b-a3b-unsloth-iq4-xs-256k-eager` | UD-IQ4_XS, eager, Q8 K/V cache | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 262144 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision` | UD-IQ4_XS, eager, F16 K/V, F16 vision projector | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 131072 |
+| `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision` | UD-IQ4_XS, eager, Q8 K/V, F16 vision projector | One 24-GiB NVIDIA GPU, Ampere or newer; 40 GiB available host RAM recommended | 196608 |
 
 These are provisional GPU requirements, not measured capacity guarantees.
 The profiles currently require Compose: the native profile needs a per-endpoint
@@ -302,7 +304,7 @@ loaded. Fresh image generation was 98.45, 95.94 and 84.94 tok/s at the 8K,
 The paired sweep measures the cost of supplying a reused image to an already
 vision-enabled server, not the isolated cost of loading or executing the
 projector. It does not establish larger-image/multiple-image performance,
-visual reasoning quality or a safe longer-context vision configuration.
+visual reasoning quality or the performance of other context allocations.
 See [benchmark details](benchmark.md#qwen4-128k-f16-vision-on-toothbrush)
 and [vision usage](vision.md).
 
@@ -315,10 +317,49 @@ at 163840 it reached 15.93 s; the partial 196608 F16 vision run reached
 29.06 s. Retain the bundled 128K F16 vision profile for responsiveness.
 Larger F16 allocations work at the tested sizes but trade prefill speed
 for capacity. The attempted 196k Q8 benchmark accidentally measured
-128K F16 K / Q8 V; a true 196k Q8/Q8 vision run is still outstanding.
-No KV-quality difference has been established. See the
+128K F16 K / Q8 V. The corrected 196k Q8/Q8 vision run below is
+the evidence for the longer-context profile. No KV-quality difference has
+been established. See the
 [context sweep](benchmark.md#toothbrush-vision-context-allocation-sweep-december-7)
 and the journal for measured data and limitations.
+
+## 196k Q8 eager with vision on a 24 GiB GPU
+
+The measured `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision` alias is
+bundled for operators who need more context than the 128K F16 daily-use
+profile. It changes only the allocated context to 196608 and both KV types
+to `q8_0`. The pinned model revision, eager mmap, single slot, Flash
+Attention, GPU F16 projector and other launch options are unchanged. It uses
+the same advisory host RAM and GPU suggestion gates; neither profile pins
+a local GPU index. On Toothbrush, use GPU 1:
+
+```bash
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision --backend compose
+infer-stack acquire qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision \
+    --backend compose --allowed-gpus 1 --timeout 7200
+```
+
+If the alias is already registered locally, inspect it with `catalog endpoint
+show` rather than overwriting it. Release its lease before benchmarking the
+same GPU. A clean benchmark can resolve the bundled profile without manually
+cloning or importing a recipe:
+
+```bash
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision \
+    --compare-vision --suite long-context --backend compose --allowed-gpus 1
+```
+
+The corrected Toothbrush run passed all 30 paired trials through the 188416
+prompt target (189432 maximum actual input tokens), with a 22.62 GiB sampled
+peak VRAM. Text-only fresh TTFT was 3.22 s at 8K and 92.47 s at 184K, with
+95.34 and 42.86 tok/s fresh generation respectively. Compared with the partial
+196k F16 vision run on this host, prefill is much faster while long-context
+decode is slower. This is not an isolated precision experiment: placement,
+workstation load and runtime behavior can differ. Do not infer quality or
+looping propensity from the throughput results. Retain 128K F16 vision for
+routine work when quality is the priority; Q8 is the measured capacity
+alternative. The [benchmark guide](benchmark.md#qwen4-196k-q8-vision-on-toothbrush)
+contains the paired results and provenance caveats.
 
 ## Validation scope
 

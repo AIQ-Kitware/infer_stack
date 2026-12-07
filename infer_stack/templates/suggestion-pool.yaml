@@ -468,7 +468,7 @@ vllm_models:
         runtime:
           max_model_len: 131072
           gpu_memory_utilization: 0.92
-          command:
+          command: &qwen4_iq4_xs_vision_eager_command
             - --model-url
             - https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/85a51187d937d87d799be9a10fa30732ee31432c/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
             - --host
@@ -506,6 +506,16 @@ vllm_models:
             LLAMA_ARG_FLASH_ATTN: 'on'
             LLAMA_ARG_CACHE_TYPE_K: f16
             LLAMA_ARG_CACHE_TYPE_V: f16
+      196k-q8-eager-vision:
+        min_compute_cap: 8.0
+        min_host_available_gib: 40
+        supports_vision: true
+        profile_note: Eager mmap, Q8 K/V and the same F16 projector; 30/30 trials passed at 196608 context on RTX 3090 Gen3 x2, peak sampled VRAM 22.62 GiB. Longer-context alternative; KV-quality tradeoffs remain untested. 40 GiB available host RAM is advisory.
+        runtime:
+          max_model_len: 196608
+          gpu_memory_utilization: 0.92
+          command: *qwen4_iq4_xs_vision_eager_command
+          env: *qwen4_iq4_xs_q8_env
 
   # -- Qwen3.8-27B / HyperQwen -------------------------------------------
   # Qwen/Qwen3.8-27B has a 262K native window.  This entry starts from

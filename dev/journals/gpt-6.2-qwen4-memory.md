@@ -680,3 +680,123 @@ stand-in for kwconf's explicit-marker callback. Actual kwconf CLI integration
 and live GPU execution were not run here; the patch adds direct and modal
 CLI regressions, including the resolved configuration rather than only the
 parsed flag list. No claim of a measured true 196k Q8 vision result is made.
+
+## 2026-12-07 16:53:06 -0500: Corrected 196k Q8 vision sweep and artifact links
+
+Model: GPT-6.2. The operator wants a directly usable long-context vision
+profile, a durable record of the corrected run, and Ctrl+click access to
+benchmark artifacts without manual file browsing.
+
+### Measured evidence
+
+- Source `results(3).zip`, SHA-256 `9864db091cad6e6e1263a9c161dfa29321ed1eac506404000399e297a612baa2`.
+- Run `ec14df704bd44cd79aedd9de2ba241f6`; campaign `34bdc690b7a605a76e1a1bc7d90d4b3f3bc94a853338ec8e8efb426d67d23b44`.
+- Derived alias `bench-ec30429c0b8c038fcb4d6c78`; case `ac301274636dd3450f1fb5622ac7ce27593ec4946f33e922a749002a50584f59`;
+  resolved ID `4a112168daab0c121f0e709460049b334b7dfe89062f2fb098171541a7eb04eb`.
+- Serving digest `sha256:e9cbeafb024ef2c5f98b8060253e3f260edbaa157290fa8d36bf30367d9dad35`;
+  runtime digest `sha256:9fd90d313f02ca81e90d1811c3631c125dbc19b18e002766a215b73d79b2191d`.
+- Runtime container image ID `sha256:612cb22b23690341a28551b1c3d3401e7dd27d30cc66ec02b002e1a75c002081`;
+  pinned image `ghcr.io/ggml-org/llama.cpp@sha256:e401af28fa80f68225d6190cec7e7d4c2743bb14cbfa0ec201a36abf12a4a620`.
+- Model revision `85a51187d937d87d799be9a10fa30732ee31432c`, UD-IQ4_XS weights;
+  same revision-pinned `mmproj-F16.gguf`, GPU projector, eager mmap.
+- Synthetic image SHA-256 `787346c995f49c4ef8106925334d9db57832e74983dbda186d063f9e0783ddc4`;
+  512x512 PNG; text then image; one repeat; 256 completion tokens;
+  temperature 0, no explicit effort. All 30 responses reached the output limit.
+- Toothbrush GPU 1 RTX 3090 24 GiB, observed Gen3 x2; driver 595.112.07;
+  i9-11900K, 16 logical CPUs, 131727448 KiB RAM, infer-stack 0.7.4.
+- All eight manifest member sizes/checksums verified, 37 durable rows:
+  planned, running, ready endpoint, two calibration records, 30 successful
+  trials, successful release, successful terminal case. The plan explicitly
+  contains both q8_0 cache types and 196608 context, the endpoint ready event
+  confirms 196608, and all trials belong to this configuration. This is
+  distinct from the earlier accidentally mixed 128K run.
+
+Run from 16:42:23 to 16:53:06 local time (643.96 s), readiness 20.39 s.
+Peak sampled VRAM text/image 23132/23162 MiB, max temperature 63 C.
+Minimum sampled available RAM 33.1045 GiB; pre/post-acquisition available
+RAM 38517000/38096272 KiB. Maximum within-trial aggregate busy fraction
+(excluding iowait, as computed by report._host_summary) 84.18%. Largest
+single-trial swap in/out deltas 4665/1024 pages; summed trial deltas
+13310/1650 pages (~52.0/6.45 MiB assuming 4 KiB pages). These counters are
+host-wide, and samples do not cover every gap or startup. Normal workstation
+load was not controlled. The report does not expose native layer/tensor
+placement or KV bytes; the serving provenance projection still marks custom
+commands/mounts as not fully immutable, despite the pinned URLs/image.
+
+| Input mode | Target | Phase | Prompt | Cached | TTFT (s) | Stream tok/s | E2E tok/s |
+|---|---:|---|---:|---:|---:|---:|---:|
+| text | 8192 | fresh | 8201 | 13 | 3.223 | 95.34 | 43.28 |
+| text | 8192 | exact-prefix | 8201 | 8197 | 0.139 | 96.89 | 91.88 |
+| text | 8192 | extended-prefix | 8790 | 7941 | 0.514 | 96.53 | 80.74 |
+| text | 32768 | fresh | 32859 | 13 | 13.134 | 80.37 | 15.68 |
+| text | 32768 | exact-prefix | 32859 | 32855 | 0.141 | 81.99 | 78.35 |
+| text | 32768 | extended-prefix | 33442 | 32599 | 0.547 | 82.02 | 69.74 |
+| text | 114688 | fresh | 114933 | 13 | 50.486 | 56.10 | 4.65 |
+| text | 114688 | exact-prefix | 114933 | 114929 | 0.178 | 55.71 | 53.65 |
+| text | 114688 | extended-prefix | 115522 | 114673 | 0.679 | 55.75 | 48.56 |
+| text | 163840 | fresh | 164226 | 13 | 76.771 | 47.19 | 3.11 |
+| text | 163840 | exact-prefix | 164226 | 164222 | 0.179 | 47.17 | 45.68 |
+| text | 163840 | extended-prefix | 164810 | 163966 | 0.716 | 47.08 | 41.63 |
+| text | 188416 | fresh | 188819 | 13 | 92.475 | 42.86 | 2.60 |
+| text | 188416 | exact-prefix | 188819 | 188815 | 0.189 | 42.06 | 40.83 |
+| text | 188416 | extended-prefix | 189405 | 188559 | 0.756 | 37.61 | 33.87 |
+| vision | 8192 | fresh | 8201 | 13 | 3.465 | 93.16 | 41.18 |
+| vision | 8192 | exact-prefix | 8201 | 8197 | 0.136 | 95.72 | 90.89 |
+| vision | 8192 | extended-prefix | 8784 | 7941 | 0.513 | 93.77 | 78.86 |
+| vision | 32768 | fresh | 32821 | 13 | 13.519 | 81.33 | 15.36 |
+| vision | 32768 | exact-prefix | 32821 | 32817 | 0.145 | 81.87 | 77.80 |
+| vision | 32768 | extended-prefix | 33406 | 32561 | 0.588 | 82.04 | 68.95 |
+| vision | 114688 | fresh | 114943 | 13 | 51.829 | 51.44 | 4.51 |
+| vision | 114688 | exact-prefix | 114943 | 114939 | 0.186 | 53.57 | 51.52 |
+| vision | 114688 | extended-prefix | 115531 | 114683 | 0.704 | 42.30 | 37.93 |
+| vision | 163840 | fresh | 164162 | 13 | 77.079 | 47.51 | 3.10 |
+| vision | 163840 | exact-prefix | 164162 | 164158 | 0.198 | 47.70 | 46.04 |
+| vision | 163840 | extended-prefix | 164744 | 163902 | 0.721 | 47.65 | 42.04 |
+| vision | 188416 | fresh | 188847 | 13 | 91.119 | 43.85 | 2.64 |
+| vision | 188416 | exact-prefix | 188847 | 188843 | 0.190 | 43.73 | 42.40 |
+| vision | 188416 | extended-prefix | 189432 | 188587 | 0.753 | 43.85 | 38.89 |
+
+### Decision and native workflow
+
+Bundle `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision` by sharing
+the measured 128K vision command and existing Q8 environment, setting
+196608 context. Preserve both existing text-only and 128K vision recipes;
+no hardcoded GPU index or new launcher. Apply the same 23.9 GiB VRAM,
+Ampere-or-newer and advisory 40 GiB available-RAM suggestion gate. The
+successful run at ~33 GiB minimum available RAM is not a new universal
+minimum. Keep 128K F16 as the operator's daily preference; Q8 offers
+65536 more context tokens, near-baseline short-context prefill, and
+slower long-context generation. Do not claim Q8 looping or quality
+equivalence from 256-token synthetic samples. Keep F16/Q8 reliability
+and CPU-projector placement as distinct future experiments.
+
+```sh
+infer-stack catalog import qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision --backend compose
+infer-stack acquire qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision \
+    --backend compose --allowed-gpus 1 --timeout 7200
+```
+
+For benchmarking, release that lease first (never forcibly evict another
+client), then use the same alias with `benchmark run --compare-vision
+--suite long-context --backend compose --allowed-gpus 1`. Existing local
+aliases must not be overwritten by import; inspect locally edited definitions.
+
+### Artifact presentation invariant
+
+Use one `infer_stack._terminal.print_artifact_path` helper. Rich adds OSC 8
+links with escaped absolute file URIs to the ledger, live report, final
+HTML, final report directory and ZIP. Offline `report` and `export` use
+the same helper. Do not place terminal markup in stored artifacts or JSON;
+redirected stdout stays plain even under FORCE_COLOR. Keep failures and
+progress in the shared stderr logger. Do not announce a report/ZIP on a
+failure-only run. Rich file links address the executing host; they do not
+create an SSH file transport or guarantee terminal/file-manager support.
+
+Validation: 139 offline tests passed, including terminal escape/fallback tests,
+a complete mocked campaign with clickable artifacts, profile rendering,
+placement gates, and offline benchmark regressions. The 36 simulated
+discovery/suggestion catalogs retained all prior definitions. Three CLI
+dependent cases were deselected and one CLI module skipped because kwconf
+is unavailable; an external temporary ubelt.Path.appdir shim supplied the
+missing path dependency. Actual terminal Ctrl+click, CLI integration, and
+live GPU execution were not exercised in the patch environment.

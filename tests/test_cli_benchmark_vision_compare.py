@@ -103,9 +103,12 @@ def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys, cli_logs)
     dest = tmp_path / 'results.zip'
     assert cli.BenchmarkExportCLI.main(argv=[str(ledger), '--output', str(dest)]) == 0
     assert len(bundle.read_archive(dest)) == 1
+    assert f'Archive: {dest}' in capsys.readouterr().out
     assert cli.BenchmarkReportCLI.main(argv=[str(dest), '--output', str(tmp_path / 'report')]) == 0
     assert (tmp_path / 'report' / 'report.html').is_file()
-    capsys.readouterr()
+    out = capsys.readouterr().out
+    assert f'Report: {tmp_path / "report" / "report.html"}' in out
+    assert f'Report directory: {tmp_path / "report"}' in out
     assert cli.BenchmarkCampaignStatusCLI.main(argv=[str(dest), '--json']) == 0
     assert capsys.readouterr().out.strip() == '[]'
 
