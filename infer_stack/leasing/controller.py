@@ -1792,6 +1792,7 @@ class Controller:
         placement_timeout: float | None = None,
         placement_interval: float | None = None,
         lease_id: str | None = None,
+        catalog_sources: list[dict] | None = None,
     ) -> AcquireOutcome:
         """Create a lease, realize its deployments, and (optionally) block on ready.
 
@@ -1823,13 +1824,19 @@ class Controller:
             grabs. Head-of-line GPU reservation is a follow-up; for the small-fleet
             case (few GPUs, rare multi-GPU jobs) plain queueing is sufficient.
         """
-        result, rec = self._acquire_by_admission(
-            owner, requests, ttl_seconds=ttl_seconds, apply=apply,
-            wait_for_placement=wait_for_placement,
-            placement_timeout=timeout if placement_timeout is None else placement_timeout,
-            placement_interval=interval if placement_interval is None else placement_interval,
-            lease_id=lease_id,
-        )
+        # A transient definition (e.g. a benchmark variant) must use the
+        # same admission/publication transaction as ordinary catalogs. Hold
+        # the snapshot lock only for fail-fast admission, never readiness.
+        if catalog_sources is not None and wait_for_placement:
+            raise ValueError('transient catalog admission does not support placement queueing')
+        with self.catalog_snapshot(catalog_sources):
+            result, rec = self._acquire_by_admission(
+                owner, requests, ttl_seconds=ttl_seconds, apply=apply,
+                wait_for_placement=wait_for_placement,
+                placement_timeout=timeout if placement_timeout is None else placement_timeout,
+                placement_interval=interval if placement_interval is None else placement_interval,
+                lease_id=lease_id,
+            )
         return self._finish_acquire(result, rec, apply=apply, wait=wait,
                                     timeout=timeout, interval=interval)
 

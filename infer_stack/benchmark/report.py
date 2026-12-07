@@ -40,6 +40,34 @@ def _median(rows, key):
     return statistics.median(values) if values else None
 
 
+def _host_summary(rows):
+    # System-wide counter deltas, not per-process accounting. Report the
+    # largest swap/CPU-pressure observation and minimum available memory.
+    ins, outs, busy, available = [], [], [], []
+    for row in rows:
+        samples = row.get('host_telemetry') or []
+        for sample in samples:
+            v = sample.get('memory', {}).get('available_kib')
+            if isinstance(v, int):
+                available.append(v / 1048576)
+        if len(samples) < 2:
+            continue
+        first, last = samples[0], samples[-1]
+        for key, dest in [('pswpin', ins), ('pswpout', outs)]:
+            a, b = first.get(key), last.get(key)
+            if isinstance(a, int) and isinstance(b, int) and b >= a:
+                dest.append(b - a)
+        a, b = first.get('cpu_ticks', {}), last.get('cpu_ticks', {})
+        if a and a.keys() == b.keys() and {'idle', 'iowait'} <= a.keys():
+            delta = {k: b[k] - a[k] for k in a}
+            total = sum(delta.values())
+            if total > 0 and all(v >= 0 for v in delta.values()):
+                busy.append(100 * (total - delta['idle'] - delta['iowait']) / total)
+    return {'peak_host_cpu_pct': max(busy, default=None),
+            'min_host_available_gib': min(available, default=None),
+            'max_swap_in_pages': max(ins, default=None), 'max_swap_out_pages': max(outs, default=None)}
+
+
 def summarize(records):
     groups = {}
     identities = {}
@@ -74,7 +102,7 @@ def summarize(records):
                        'stream_tps': _median(ok, 'stream_tps_estimate'),
                        'e2e_tps': _median(ok, 'e2e_completion_tps'), 'prompt_per_ttft': _median(ok, 'prompt_tokens_per_ttft'),
                        'cached_tokens': _median(ok, 'cached_prompt_tokens'), 'peak_gpu_mib': peak,
-                       'observed_links': '; '.join(sorted(links)),
+                       'observed_links': '; '.join(sorted(links)), **_host_summary(rows),
                        'reason': '; '.join(sorted({str(r['reason']) for r in rows if r.get('reason')}))})
     return result, identities
 
@@ -171,13 +199,16 @@ def _fmt(value):
 
 COLUMNS = ('endpoint', 'engine', 'host', 'configuration', 'target', 'phase', 'ok', 'total', 'prompt_tokens',
            'completion_tokens', 'ttft_s', 'elapsed_s', 'stream_tps', 'e2e_tps', 'prompt_per_ttft', 'cached_tokens',
-           'peak_gpu_mib', 'observed_links', 'reason')
+           'peak_gpu_mib', 'observed_links', 'peak_host_cpu_pct', 'min_host_available_gib',
+           'max_swap_in_pages', 'max_swap_out_pages', 'reason')
 NOTES = ('Medians across matching observations. Target context is approximate; actual tokens are API-reported. '
          'Stream t/s estimates generation from first to last observed output and can include reasoning tokens '
          'or transport batching. Elapsed time covers the entire request. Prompt tokens/TTFT includes '
          'network, queuing and processing, not pure prefill. Prefix reuse is attempted, not guaranteed. '
          'GPU peak is sampled, per-device, not an allocator high-water mark. Missing measurements are shown as -. '
          'Link observations can include idle intervals; see raw utilization and bridge samples. '
+         'Host CPU busy percentage excludes idle and iowait; swap deltas are system-wide pages, not model attribution. '
+         'Host summary maxima/minima span individual measured requests, including failures. '
          'Serving provenance is configured identity, not weight attestation. '
          'Image workloads include image and template tokens as reported by the server. '
          'Fresh refers to the text prefix: the same image is reused, so image encoder/KV caching '
@@ -210,7 +241,10 @@ def write_report(records, directory, *, state=None, run_id=None):
     directory = Path(directory).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
     rows, identities = summarize(records)
-    issues = [r for r in records if r.get('kind') != 'trial' and r.get('status') not in ('ok', 'ready')]
+    from .campaign import coverage
+    campaign_rows = coverage(records)
+    _write_text(directory / 'coverage.json', json.dumps(campaign_rows, indent=2, sort_keys=True) + '\n')
+    issues = [r for r in records if r.get('kind') not in ('trial', 'case') and r.get('status') not in ('ok', 'ready')]
     ready = [r for r in records if r.get('kind') == 'endpoint' and r.get('status') == 'ready']
     columns = (*COLUMNS, 'gpu')
     with _atomic_text(directory / 'summary.csv', newline='') as f:
@@ -243,6 +277,14 @@ def write_report(records, directory, *, state=None, run_id=None):
                    '| ' + ' | '.join(VISION_HEADERS) + ' |',
                    '| ' + ' | '.join(['---'] * len(VISION_DISPLAY)) + ' |'])
         md.extend('| ' + ' | '.join(md_cell(r[k]) for k in VISION_DISPLAY) + ' |' for r in vision_rows)
+    if campaign_rows:
+        md.extend(['', '## Campaign coverage', '', '[Machine-readable coverage](coverage.json)', '',
+                   '| Profile | Overrides | Host | Endpoint | Case | Latest status | Attempts | Successful |',
+                   '| --- | --- | --- | --- | --- | --- | ---: | ---: |'])
+        md.extend('| ' + ' | '.join(md_cell(v) for v in (r['profile'], json.dumps(r['overrides'], sort_keys=True), r['host'],
+                                                          ', '.join(r['endpoints']), r['case_id'][:12],
+                                                          r['status'], r['attempts'], r['successful_attempts'])) + ' |'
+                  for r in campaign_rows)
     md.extend(['', '## Acquisitions and failures', ''])
     md.extend(f"- {r['endpoint']} on {r.get('host', {}).get('hostname')}: ready in {_fmt(r.get('acquire_seconds'))} s" for r in ready)
     md.extend(f"- {_issue_label(r)}: {r['status']} ({r.get('reason', r.get('kind'))})" for r in issues)
@@ -256,7 +298,8 @@ def write_report(records, directory, *, state=None, run_id=None):
         acquisitions.setdefault(key, []).append(r)
     _write_text(directory / 'report.html', render_html(rows, identities, ready, issues,
                 acquisitions=acquisitions, heading=heading, progress=progress,
-                counts=counts, record_count=len(records), state=state, vision_rows=vision_rows))
+                counts=counts, record_count=len(records), state=state, vision_rows=vision_rows,
+                campaign_rows=campaign_rows))
     return directory / 'report.html'
 
 
@@ -266,7 +309,7 @@ def _issue_label(row):
 
 
 def render_html(rows, identities, ready, issues, *, acquisitions, heading, progress,
-                counts, record_count, state=None, vision_rows=()):
+                counts, record_count, state=None, vision_rows=(), campaign_rows=()):
     """Render the dashboard and preserve the complete underlying detail."""
     def esc(value):
         return html.escape(_fmt(value))
@@ -284,6 +327,14 @@ def render_html(rows, identities, ready, issues, *, acquisitions, heading, progr
                            '</p><p><a href="vision-comparison.csv">Full comparison CSV</a></p>' +
                            dashboard.table(VISION_HEADERS, [[esc(r[k]) for k in VISION_DISPLAY]
                                                            for r in vision_rows]) + '</section>')
+    coverage_html = ''
+    if campaign_rows:
+        headers = ('Profile', 'Overrides', 'Host', 'Endpoint', 'Case', 'Latest status', 'Attempts', 'Successful')
+        coverage_html = ('<section><h2>Campaign coverage</h2><p><a href="coverage.json">Coverage JSON</a> · '
+                         'Unsubmitted hosts are not inferred.</p>' + dashboard.table(headers, [
+                             [esc(v) for v in (r['profile'], json.dumps(r['overrides'], sort_keys=True), r['host'],
+                                               ', '.join(r['endpoints']), r['case_id'][:12], r['status'],
+                                               r['attempts'], r['successful_attempts'])] for r in campaign_rows]) + '</section>')
     refresh = '<meta http-equiv="refresh" content="10">' if state == 'Running' else ''
     cards = ((len(identities), 'Measured configurations'), (len(ready), 'Ready acquisitions'),
              (counts['ok'], 'Successful trials'), (counts['skipped'], 'Skipped trials'),
@@ -294,7 +345,7 @@ def render_html(rows, identities, ready, issues, *, acquisitions, heading, progr
             f'<header class="header"><p class="eyebrow">Infer-stack / performance</p><h1>Inference benchmark report</h1><p><strong>{esc(heading)}</strong></p><p>{esc(progress)} {record_count} records; {len(issues)} endpoint/release issues.</p><div class="metrics">{metrics}</div>'
             '<p class="muted">Compare serving performance at matched hardware and workload settings. This is not a model quality benchmark. '
             '<a href="summary.csv">Summary CSV</a> · <a href="configurations.json">Configuration JSON</a> · <a href="report.md">Markdown report</a></p></header>'
-            + comparison_html + dashboard.dashboard_html(rows, identities, acquisitions) +
+            + coverage_html + comparison_html + dashboard.dashboard_html(rows, identities, acquisitions) +
             f'<section><h2>Coverage and diagnostics</h2><h3>Unsuccessful or skipped trial groups ({len(incomplete)})</h3>'
             + (f'<ul>{trial_issues}</ul>' if trial_issues else '<p>None recorded.</p>') +
             f'<h3>Acquisitions ({len(ready)} ready)</h3><ul>{startups}</ul><h3>Endpoint and release issues ({len(issues)})</h3>'

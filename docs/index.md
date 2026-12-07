@@ -26,6 +26,7 @@ remains the complete flag reference.
 | [Compose](compose.md) | Setting up local inference, UI, API, proxy and persistent storage |
 | [Vision endpoints](vision.md) | Enabling a projector, testing image recognition and benchmarking image workloads |
 | [Benchmarking](benchmark.md) | Measuring latency, throughput and cache reuse; combining ledgers across machines |
+| [Portable benchmark campaigns](benchmark-campaigns.md) | Native endpoint overrides, YAML matrices, result ZIPs, resume and multi-host coverage |
 | [LiteLLM gateway routing](litellm-gateway-routing.md) | Configuring static/dynamic routes and upstream connectivity |
 | [Persistent caches and warm restarts](persistent-caches-and-warm-restarts.md) | Understanding disk cache versus GPU residency |
 | [Reasoning effort](reasoning-effort.md) | Configuring reasoning controls for HyperQwen and pi |

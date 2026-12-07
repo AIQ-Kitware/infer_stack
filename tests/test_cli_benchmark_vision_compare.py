@@ -4,31 +4,43 @@ from types import SimpleNamespace as NS
 import pytest
 
 pytest.importorskip('kwconf')
-from infer_stack.benchmark import hardware, runner
+from infer_stack.benchmark import bundle, hardware, runner
 from infer_stack.cli import commands_benchmark as cli
+from infer_stack.hardware import simulate_inventory
+from infer_stack.leasing import Catalog
 from infer_stack.vision import solid_color
+from test_leasing_profile import cat
+
+
+@pytest.fixture
+def cli_backend(tmp_path, monkeypatch):
+    from infer_stack import leasing
+    from infer_stack.benchmark import execution
+    source = cat('example', supports_vision=True)
+    catalog = Catalog.from_dict(source)
+    class FakeBackend:
+        litellm = True
+        inventory = simulate_inventory('2x24')
+    controller = NS(backend=FakeBackend(), invocation_profile=lambda: {'catalogs': [source]})
+    controller.backend.catalog = catalog
+    monkeypatch.setattr(leasing, 'ComposeBackend', FakeBackend)
+    monkeypatch.setattr(cli, '_open_controller', lambda config: controller)
+    monkeypatch.setattr(cli, '_requests_catalog', lambda *a: catalog)
+    monkeypatch.setattr(cli, '_catalog_path', lambda config: tmp_path / 'missing.yaml')
+    monkeypatch.setattr(hardware, 'host_facts', lambda: {'hostname': 'test', 'machine_id_hash': 'test'})
+    captured = []
+    def execute(*args, **kwargs):
+        captured.append((args, kwargs))
+        return 0
+    monkeypatch.setattr(execution, 'execute', execute)
+    return NS(controller=controller, captured=captured, catalog=catalog)
 
 
 @pytest.mark.parametrize('custom', [False, True])
-def test_compare_vision_cli(tmp_path, monkeypatch, custom):
-    from infer_stack import leasing
+def test_compare_vision_cli(tmp_path, cli_backend, custom):
     image = solid_color('red', size=224)
     image_file = tmp_path / 'test.png'
     image_file.write_bytes(image.data)
-    class FakeBackend:
-        litellm = True
-    controller = NS(backend=FakeBackend())
-    endpoint = NS(alias='example')
-    monkeypatch.setattr(leasing, 'ComposeBackend', FakeBackend)
-    monkeypatch.setattr(cli, '_open_controller', lambda config: controller)
-    monkeypatch.setattr(cli, '_requests_catalog', lambda *a: None)
-    monkeypatch.setattr(cli, '_select', lambda catalog, names: [endpoint])
-    monkeypatch.setattr(hardware, 'host_facts', lambda: {'hostname': 'test'})
-    captured = []
-    def benchmark(*args, **kwargs):
-        captured.append((args, kwargs))
-        return 0
-    monkeypatch.setattr(runner, 'benchmark_endpoint', benchmark)
     argv = ['example', '--compare-vision', '--backend', 'compose', '--allowed-gpus', '1',
             '--contexts', '8192,32768,114688', '--generation-tokens', '256',
             '--repeats', '1', '--timeout', '7200', '--request-timeout', '3600',
@@ -36,17 +48,51 @@ def test_compare_vision_cli(tmp_path, monkeypatch, custom):
     if custom:
         argv += ['--image', str(image_file)]
     assert cli.BenchmarkRunCLI.main(argv=argv) == 0
-    assert len(captured) == 1
-    args, kw = captured[0]
-    assert args[0] is controller and args[1] is endpoint
-    assert kw['compare_vision'] is True
-    assert kw['contexts'] == [8192, 32768, 114688]
-    assert kw['generation_tokens'] == 256
-    assert kw['image'] == (image if custom else solid_color('blue', size=512))
-    assert args[2].allowed_gpus == '1'
-    assert (tmp_path / 'report' / 'report.html').exists()
+    args, kw = cli_backend.captured[0]
+    controller, config, cases, options, actual_image = args
+    assert controller is cli_backend.controller and cases[0].endpoint.alias == 'example'
+    assert options['modalities'] == ['text', 'image']
+    assert options['contexts'] == [8192, 32768, 114688]
+    assert options['generation_tokens'] == 256
+    assert actual_image == (image if custom else solid_color('blue', size=512))
+    assert config.allowed_gpus == '1'
+    assert kw['archive'] == tmp_path / 'report' / 'results.zip'
 
 
 def test_compare_vision_cli_conflicting_flags():
     with pytest.raises(SystemExit, match='already includes a vision workload'):
         cli.BenchmarkRunCLI.main(argv=['example', '--compare-vision', '--vision'])
+
+
+def test_native_override_and_preset(cli_backend):
+    assert cli.BenchmarkRunCLI.main(argv=['example', '--suite', 'long-context', '--set',
+        'runtime.max_model_len=196608', '--compare-vision', '--backend', 'compose',
+        '--allowed-gpus', '1', '--plan-only']) == 0
+    args, kw = cli_backend.captured[0]
+    assert args[2][0].endpoint.to_request().spec['runtime']['max_model_len'] == 196608
+    assert args[2][0].endpoint.alias.startswith('bench-')
+    assert args[3]['contexts'] == [8192, 32768, 114688, 163840, 188416]
+    assert args[3]['generation_tokens'] == 256
+    assert kw['plan_only']
+
+
+def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys):
+    suite = tmp_path / 'suite.yaml'
+    suite.write_text('schema: infer-stack-benchmark-suite/1\nname: test\nendpoints:\n'
+                     '  - profile: example\n    matrix:\n      runtime.max_model_len: [4096, 8192]\n'
+                     'workload:\n  contexts: [1024, 2048]\n  modalities: [text, image]\n')
+    assert cli.BenchmarkRunCLI.main(argv=['--suite', str(suite), '--backend', 'compose', '--allowed-gpus', '1']) == 0
+    args, kw = cli_backend.captured[0]
+    assert len(args[2]) == 2 and kw['skip_incompatible']
+    with pytest.raises(SystemExit, match='defines its endpoints and workload'):
+        cli.BenchmarkRunCLI.main(argv=['--suite', str(suite), '--contexts', '2048'])
+    ledger = tmp_path / 'ledger.jsonl'
+    runner.emit(ledger, runner.record_base('run', 'example', {}, {}), kind='endpoint', status='failed')
+    dest = tmp_path / 'results.zip'
+    assert cli.BenchmarkExportCLI.main(argv=[str(ledger), '--output', str(dest)]) == 0
+    assert len(bundle.read_archive(dest)) == 1
+    assert cli.BenchmarkReportCLI.main(argv=[str(dest), '--output', str(tmp_path / 'report')]) == 0
+    assert (tmp_path / 'report' / 'report.html').is_file()
+    capsys.readouterr()
+    assert cli.BenchmarkCampaignStatusCLI.main(argv=[str(dest), '--json']) == 0
+    assert capsys.readouterr().out.strip() == '[]'

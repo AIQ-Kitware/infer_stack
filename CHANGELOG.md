@@ -2,6 +2,17 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Portable benchmark campaigns
+
+- Add transient, content-addressed endpoint overrides (`benchmark run --set`),
+  a `long-context` workload preset, trusted YAML suite matrices, and plan preview.
+  Reuse normal catalog publication and owned lease lifecycle without editing
+  the user's catalog; resolve bundled profiles without a manual import.
+- Automatically export checksummed result ZIPs, ingest/deduplicate JSONL and
+  ZIP results offline, expose campaign coverage and resume complete local cases.
+- Sample host CPU/swap/major-fault counters and available RAM during requests;
+  document a single-command participant workflow and a runnable Qwen4 suite.
+
 ### Suggest the measured Qwen4 128K F16 eager vision profile
 
 - Bundle `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision` with the

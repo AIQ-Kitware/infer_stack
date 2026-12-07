@@ -140,6 +140,7 @@ def _sweep(record, base, *, protocol, base_url, key, model, gpus, max_context,
                      target_context=target, repeat=repeat, seed=str(seed), prompt_lines=nlines + (16 if phase == 'extended-prefix' else 0),
                      prompt_bytes=len(content.encode()), calibration=calibration, metrics=metrics,
                      telemetry=sampler.samples, host_memory_before_trial=host_memory_before,
+                     host_telemetry=getattr(sampler, 'host_samples', []),
                      host_memory_after_trial=hardware.host_memory_snapshot())
                 if status != 'ok':
                     failures += 1
@@ -157,7 +158,7 @@ def _sweep(record, base, *, protocol, base_url, key, model, gpus, max_context,
 def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, descriptor_for,
                        contexts=DEFAULT_CONTEXTS, repeats=1, generation_tokens=512,
                        request_timeout=180, effort=None, request_fn=workload.request, on_record=None,
-                       image=None, compare_vision=False):
+                       image=None, compare_vision=False, catalog_sources=None, record_metadata=None):
     """Always release our own lease. A release failure aborts the outer run.
 
     A normal release may retain a keep-warm model, so atomically evict only
@@ -173,7 +174,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
              else [('vision' if image is not None else 'text', image)])
     record = partial(emit, path, on_record=on_record)
     settings = _settings(generation_tokens, effort, request_timeout, repeats, modes[0][1])
-    base = {**record_base(run_id, endpoint.alias, host, settings),
+    base = {**(record_metadata or {}), **record_base(run_id, endpoint.alias, host, settings),
             'host_memory_before_acquire': hardware.host_memory_snapshot()}
     if compare_vision:
         base.update(vision_comparison=uuid.uuid4().hex,
@@ -205,7 +206,8 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         print(f'Benchmarking {endpoint.alias}: acquiring', flush=True)
         outcome = controller.acquire('benchmark-' + run_id[:12], [endpoint_request],
                                      ttl_seconds=ttl, wait=True, timeout=float(config.timeout),
-                                     interval=2.0, wait_for_placement=False)
+                                     interval=2.0, wait_for_placement=False,
+                                     **({'catalog_sources': catalog_sources} if catalog_sources is not None else {}))
         acquire_seconds = time.monotonic() - started
         if outcome.released_on_timeout or (outcome.wait is not None and not outcome.wait.ready):
             record(base, kind='endpoint', status='failed', reason='endpoint not ready', acquire_seconds=acquire_seconds)
@@ -217,6 +219,12 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         assigned = dep.assigned_gpus
         if assigned is None:
             assigned = outcome.reconcile.assignments.get(dep.id, [])
+        if record_metadata is not None:
+            permitted = {g['index'] for g in record_metadata.get('scope_devices', [])}
+            if not set(assigned or []) <= permitted:
+                record(base, kind='endpoint', status='failed',
+                       reason='acquired deployment is outside requested benchmark GPU scope')
+                return 1
         gpus = hardware.gpu_facts(assigned, getattr(controller.backend, 'inventory', None))
         descriptor = descriptor_for(controller, outcome.lease, outcome.deployments, config)
         provenance = descriptor['serving_provenance'][endpoint.alias]

@@ -7,6 +7,21 @@ For non-trivial work, read in this order:
 3. `dev/README.md`
 
 
+## Benchmark campaigns
+
+Before composing benchmark shell scripts, read `docs/benchmark-campaigns.md`
+and `docs/benchmark.md`, then inspect `infer-stack benchmark run --help` and
+`infer-stack help tree`. Prefer native `--set` for transient serving variants,
+`--suite long-context` or a portable YAML matrix, and `--plan-only` for preview.
+The runner owns its leases, samples hardware, records the durable ledger and
+writes a result ZIP. Do not manually clone catalog entries or package report
+folders unless repairing legacy data. Use `benchmark export`, `benchmark
+report`, and `benchmark campaign status` for offline aggregation, and `--resume`
+for retrying incomplete local cases. Start from
+`examples/benchmarks/qwen4-vision-context.yaml`; keep pinned launch recipes and
+preserve observation IDs. Distinguish measured results from untested variants.
+
+
 ## Developer journal
 Keep a running journal at `dev/journals/<agent_name>.md` (e.g.
 `dev/journals/codex.md`) to capture the story of the work (decisions, progress,

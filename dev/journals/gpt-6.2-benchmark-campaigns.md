@@ -1,0 +1,66 @@
+## 2026-12-07 13:40:04 -0500
+
+Model: ChatGPT GPT-6.2 (additional model configuration unavailable).
+
+The operator objected to the increasing shell/Python boilerplate needed to
+benchmark variations of Qwen4 on Namek and Toothbrush, and asked for native
+features suitable for distributing a suite to many different machines. The
+acceptance target is one benchmark invocation per participant, one artifact to
+return, and no need to modify a catalog or manually observe the host. Build on
+the existing leasing, discovery, benchmark and report implementations, not a
+separate benchmarking service.
+
+Implemented three separations in `infer_stack/benchmark`: `campaign.py`
+compiles an intended workload and endpoint matrix to validated local cases;
+`execution.py` executes cases through the existing runner; `bundle.py` exports
+and imports checksummed observations and generated reports. Campaign, case,
+resolved configuration, machine/GPU scope and attempt identities are distinct.
+The original ledger remains append-only, and resume requires complete evidence
+of all applicable trials and release, rather than a single success label.
+Incomplete results remain useful. Reports aggregate only compatible serving
+identities, and coverage tracks the intended work separately from observations.
+
+A transient endpoint is content-addressed and dedicated. It is published via
+the controller's existing catalog snapshot transaction, not via a persistent
+user catalog edit or ad-hoc Compose file. The snapshot is scoped to admission,
+not readiness; ordinary release/eviction and scoped route pruning protect
+other owners. I chose this rather than bypassing admission or spawning a
+second stack because those alternatives lose recovery and ownership semantics.
+A hard interruption can leave an unneeded published definition; TTL and normal
+route cleanup remain the recovery path. Gateway publication is not an
+isolation boundary. Portable suites remove local GPU index pins; ad-hoc
+variants preserve base settings unless explicitly overridden.
+
+The exported plan deliberately projects known serving knobs and pinned public
+artifact URLs instead of serializing arbitrary commands/env/mounts. It retains
+host and accelerator identities and provenance hashes. A private/custom recipe
+and external image input must be preserved separately by its author. The suite
+itself is trusted executable configuration; a ZIP of results is data-only.
+Checksums detect corruption, not authenticity. This is more useful and safer
+than zipping the entire inference state directory.
+
+Added `/proc` host CPU ticks and swap/major fault counters during requests,
+reusing existing GPU and host snapshots. Summary extrema expose pressure without
+implying process attribution. The next observability work should be reusable
+engine-native KV/layer allocation, startup phases and energy measurements;
+those are not fabricated from generic process statistics. The paired workload
+continues to reuse the same image and runs text first. No claim about visual or
+reasoning quality follows from performance measurements.
+
+Offline validation: 84 tests passed across campaign, existing benchmark,
+dashboard/live/vision comparison, controller and recovery profile tests. Tests
+exercise actual catalog resolution and fake-Docker controller admission with a
+live unrelated lease, clean-host recipes, cleanup, Cartesian matching, portable
+GPU placement, resume evidence, interruption, ZIP integrity/deduplication,
+privacy projection and host telemetry. One CLI test module skipped and five
+existing CLI-dependent profile tests deselected because `kwconf` is unavailable;
+used a temporary `ubelt.Path.appdir` stand-in (not part of the overlay). No GPU
+or actual CLI execution was possible. Actual parser and hardware validation
+remain important. Base is the December 7 a7b98a607dd2 snapshot with the three
+previous 196k/vision comparison/vision profile overlays applied.
+
+Discoverability: `AGENTS.md`, README, docs index, benchmark and vision guides
+link to `docs/benchmark-campaigns.md`; `examples/benchmarks/qwen4-vision-context.yaml`
+is a working suite definition. The immediate real workload is the 196k F16
+vision override on Toothbrush GPU 1 using `--suite long-context --compare-vision`.
+Do not add an unmeasured permanent 196k vision profile simply to benchmark it.

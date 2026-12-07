@@ -1,5 +1,9 @@
 # Benchmarking managed inference endpoints
 
+For transient endpoint overrides, named workloads, portable suite matrices, automatic
+result ZIPs, resume and multi-host aggregation, start with
+[Portable benchmark campaigns](benchmark-campaigns.md).
+
 For multimodal requests and image workload comparisons, see [Vision-enabled endpoints](vision.md#image-aware-performance-sweep).
 
 On a Compose host with the normal LiteLLM gateway and catalog:
@@ -11,7 +15,7 @@ infer-stack benchmark run 'qwen3.8-*' 'inkling-2-mini-maya*'
 ```
 
 Run `infer-stack catalog endpoint list` to discover available endpoint names.
-Use the endpoint names from your catalog. No GPU selection or special Docker
+Use local or bundled endpoint names. No GPU selection or special Docker
 commands are necessary. The runner acquires each endpoint using normal placement,
 waits for readiness, measures it, then releases its own lease and evicts only the
 newly idled deployment (even if normally keep-warm). Existing active leases are

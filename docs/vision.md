@@ -175,3 +175,8 @@ to measure the cost of enabling the projector itself. The text sweep runs
 first and the image is reused during calibration and trials, so order effects
 and cold-image encoding latency are not isolated. Inspect actual token counts,
 cache observations and host memory conditions before interpreting deltas.
+
+For portable context/precision matrices and automatic result archives, see
+[benchmark campaigns](benchmark-campaigns.md). Use transient `benchmark run
+--set runtime.max_model_len=196608 --suite long-context --compare-vision`
+with the desired vision profile rather than cloning the catalog manually.

@@ -128,7 +128,10 @@ no longer need its credentials. For a full stack shutdown, see [operations](docs
 | See running deployments | `infer-stack leases` / `infer-stack ps` |
 | Follow only model engine logs | `infer-stack logs --engine -f` |
 | Benchmark several endpoints serially | `infer-stack benchmark run NAME1 NAME2` |
-| Compare historical measurements | `infer-stack benchmark report` |
+| Run a portable benchmark suite | `infer-stack benchmark run --suite examples/benchmarks/qwen4-vision-context.yaml` |
+| Export existing measurements | `infer-stack benchmark export` |
+| Compare historical measurements | `infer-stack benchmark report results/*.zip` |
+| Inspect campaign coverage | `infer-stack benchmark campaign status results/*.zip` |
 | Find configuration and cache directories | `infer-stack paths` |
 | Explore all CLI commands | `infer-stack help tree` |
 
@@ -151,6 +154,7 @@ The **[documentation index](docs/index.md)** organizes all the guides by task.
 For common next steps: [custom endpoints](docs/catalog.md),
 [operations and troubleshooting](docs/operations.md),
 [Compose configuration](docs/compose.md), [benchmarking](docs/benchmark.md),
+[portable benchmark campaigns](docs/benchmark-campaigns.md),
 and [KubeAI and remote control](docs/kubeai-backend.md).
 
 Infer-stack is a Linux-oriented, planning-stage project. See
