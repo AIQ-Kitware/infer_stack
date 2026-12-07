@@ -164,6 +164,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
     A normal release may retain a keep-warm model, so atomically evict only
     deployments newly idled by this lease. Never release or evict another lease.
     """
+    from ..leasing.backend import PlacementError
     from ..leasing.launch import OPENAI_SERVER_ENGINES, effective_max_model_len
     from ..vision import projector_disabled
 
@@ -275,6 +276,21 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                 print(f'  failed: {_reason(exc)}', flush=True)
                 failures += 1
         return failures
+    except PlacementError as exc:
+        # Like ordinary acquire, show the controller's actionable diagnostic
+        # locally. Render/runtime errors can contain sensitive configuration,
+        # so never put arbitrary reasons into the shareable benchmark ledger.
+        reason = ('GPU placement refused; inspect GPU selection and existing leases'
+                  if exc.capacity else
+                  'Deployment admission refused; inspect local runtime and configuration diagnostics')
+        record(base, kind='endpoint', status='failed', reason=reason,
+               error_type='PlacementError', placement_capacity=exc.capacity,
+               acquire_seconds=time.monotonic() - started)
+        print(f'  failed: {reason}', flush=True)
+        for detail in exc.reasons or ['could not place: ' + ', '.join(exc.deployment_ids)]:
+            print(f'    {detail}', flush=True)
+        print('  No benchmark lease kept. See `infer-stack leases` and `infer-stack doctor`.', flush=True)
+        return failures + 1
     except Exception as exc:
         record(base, kind='endpoint', status='failed', reason=_reason(exc),
              acquire_seconds=time.monotonic() - started)

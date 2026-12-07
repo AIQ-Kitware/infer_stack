@@ -202,3 +202,27 @@ def test_skipped_context_coverage_and_paired_subset(bench):
     assert all(r['text_ok'] == 2 and r['vision_ok'] == r['paired_ok'] == 1 for r in valid)
     assert all(r['text_ttft_seconds'] == 1 and r['ttft_change_pct'] == 100 for r in valid)
     assert all(r['planned_pairs'] == 2 and r['text_ok'] == r['vision_ok'] == r['paired_ok'] == 0 for r in skipped)
+
+
+@pytest.mark.parametrize('capacity', [True, False])
+def test_placement_failure_reports_details_locally(bench, capsys, capacity):
+    from infer_stack.leasing.backend import PlacementError
+
+    detail = 'gpus [1] already in use' if capacity else 'render failure: private-config-value'
+    def refused(*args, **kwargs):
+        raise PlacementError(['deployment'], [detail], capacity=capacity)
+
+    bench.controller.acquire = refused
+    assert bench.run() == 1
+    output = capsys.readouterr().out
+    assert detail in output
+    assert 'infer-stack leases' in output
+    records = ledger.read([bench.path])
+    assert len(records) == 1
+    row, = records
+    assert row['kind'] == 'endpoint' and row['status'] == 'failed'
+    assert row['error_type'] == 'PlacementError'
+    assert row['placement_capacity'] is capacity
+    assert row['reason'] != 'PlacementError'
+    assert detail not in bench.path.read_text()
+    assert not bench.calls  # refused before acquiring any lease or sending requests

@@ -45,6 +45,14 @@ Use `--allowed-gpus` for local selection. For ad-hoc overrides, an explicit
 Placement preview tests an otherwise empty host; resident leases, RAM pressure,
 weight admission checks and server readiness are decided at execution time.
 
+If placement fails, the benchmark prints the ordinary controller admission
+reasons locally, including conflicting GPU holders when available. Inspect
+`infer-stack leases --backend compose` before releasing any existing lease;
+use `infer-stack doctor` for runtime failures. The report and portable archive
+retain the failure classification but not arbitrary admission error text,
+which may include private runtime configuration. A static `--plan-only`
+preview is not proof that the GPU is free.
+
 `--set` accepts one or more dotted `KEY=VALUE` assignments (YAML scalar/list/
 mapping values). Supported paths include `runtime.*`, `placement.*`,
 `model.source`, `model.revision`, `model.dtype`, `model.quantization`,
