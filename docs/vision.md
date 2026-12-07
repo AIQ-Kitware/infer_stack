@@ -129,3 +129,52 @@ Ledger/report workload identities include image SHA-256, MIME type, byte
 size and PNG dimensions, not image data or local paths. Keep image identity,
 resolution, GPU placement, precision, effort, and context settings fixed
 when comparing repeated runs. No image-encoding-only latency is claimed.
+
+### Paired text and image comparison
+
+For a vision-enabled endpoint, run the native paired benchmark:
+
+```bash
+infer-stack benchmark run qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision \
+    --compare-vision --backend compose --allowed-gpus 1 \
+    --contexts 8192,32768,114688 --generation-tokens 256 \
+    --repeats 1 --timeout 7200 --request-timeout 3600
+```
+
+This acquires one benchmark-owned lease, calibrates and measures text-only
+requests, then calibrates and measures requests with a fixed 512×512 blue
+PNG, and releases/evicts the deployment through the normal benchmark cleanup.
+With three eligible context targets, this is 18 measured requests plus four
+calibration requests. Use `--vision-size` to change the synthetic resolution
+or `--compare-vision --image ./diagram.png` to use a local image. Do not add
+`--vision` to `--compare-vision`: the latter already includes that workload.
+The original `--vision` or `--image` mode still runs only the image sweep.
+
+If you already acquired a smoke-test lease, explicitly release it before
+benchmarking, e.g. `infer-stack release --env-file qwen-vision.env --evict`.
+The comparison refuses an active lease for the endpoint, rather than taking
+ownership of or releasing another client's work. The ordinary post-acquire
+sharing guard is retained. The benchmark does not claim exclusive access to
+an otherwise idle gateway; do not send unrelated requests while measuring.
+
+Open the printed report directory for the live and final HTML report,
+Markdown report, normal CSV/configuration files and `vision-comparison.csv`.
+The paired comparison shows planned and successful pairs per target and
+prefix phase, reported prompt/completion token counts, TTFT and generation
+and end-to-end throughput changes. Percent change is the median of paired
+image/text ratios minus one, expressed as a percentage. It is calculated
+only from successful matched repetitions with both metrics reported, not
+from unrelated historical configurations. A failed or skipped phase stays
+missing; a zero baseline cannot supply a percentage. The append-only
+benchmark ledger retains individual observations, memory and PCIe telemetry.
+`infer-stack benchmark report` reconstructs the comparison from that ledger.
+
+Both workloads use the **same vision-enabled runtime** and approximate total
+input-token targets, not identical text lengths. Text and image prompts use
+distinct synthetic seeds to avoid accidental text-prefix reuse across modes.
+This measures the added cost of sending images to a loaded projector; compare
+with a separate text-only endpoint under matched hardware/memory conditions
+to measure the cost of enabling the projector itself. The text sweep runs
+first and the image is reused during calibration and trials, so order effects
+and cold-image encoding latency are not isolated. Inspect actual token counts,
+cache observations and host memory conditions before interpreting deltas.

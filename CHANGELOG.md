@@ -19,6 +19,9 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 - Send local images and check two known-color images with `infer-stack test`.
   Add image-aware benchmark workloads with image identity and existing latency,
   throughput, cache, PCIe and memory measurements. Text-only defaults remain.
+- Add `benchmark run --compare-vision` for paired text/image sweeps on one
+  benchmark-owned lease, with live/offline comparison reports and explicit
+  incomplete-pair coverage. Existing leases are not automatically released.
 
 ### Advertise explicit endpoint completion budgets
 

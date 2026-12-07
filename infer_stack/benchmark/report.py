@@ -79,6 +79,90 @@ def summarize(records):
     return result, identities
 
 
+
+# The comparison ID identifies a single acquisition, not an arbitrary pair
+# of historical configurations. Never mix runs, repetitions, or prefix phases.
+VISION_METRICS = ('prompt_tokens', 'completion_tokens', 'ttft_seconds',
+                  'stream_tps_estimate', 'e2e_completion_tps')
+VISION_COLUMNS = ('run_id', 'comparison', 'endpoint', 'host', 'target', 'phase',
+                  'planned_pairs', 'text_ok', 'vision_ok', 'paired_ok',
+                  *(f'{mode}_{metric}' for metric in VISION_METRICS
+                    for mode in ('text', 'vision')),
+                  'ttft_change_pct', 'stream_tps_change_pct', 'e2e_tps_change_pct')
+VISION_NOTES = ('Matched repetitions on the same acquired deployment, at the same approximate total prompt '
+                'context and prefix phase. Text runs first; the vision sweep reuses one image, so neither '
+                'cold image encoding nor order effects are isolated. Only successful matched pairs contribute '
+                'to medians; metric values require both sides to report them. Percent change is the median '
+                'of paired (image/text - 1) × 100; positive latency and negative throughput are slower. '
+                'Missing or failed pairs are not treated as zero. This compares sending an image against '
+                'text on a vision-enabled endpoint, not enabling the projector against disabling it.')
+
+
+def summarize_vision_comparisons(records):
+    groups = {}
+    for row in records:
+        comparison = row.get('vision_comparison')
+        if not comparison:
+            continue
+        group_key = (row['run_id'], comparison, row['endpoint'], row.get('host', {}).get('hostname'))
+        group = groups.setdefault(group_key, {'targets': set(), 'repeats': 0, 'slots': {}})
+        group['targets'].update(row.get('comparison_targets', []))
+        group['repeats'] = max(group['repeats'], row.get('comparison_repeats', 0))
+        if row.get('kind') == 'trial' and row.get('vision_mode') in ('text', 'vision'):
+            slot = (row['target_context'], row['phase'], row['repeat'], row['vision_mode'])
+            group['slots'].setdefault(slot, []).append(row)
+    result = []
+    for (run_id, comparison, endpoint, host), group in sorted(groups.items(), key=lambda item: str(item[0])):
+        for target in sorted(group['targets']):
+            for phase in dashboard.PHASES:
+                pairs = []
+                counts = {'text': 0, 'vision': 0}
+                for repeat in range(group['repeats']):
+                    sides = []
+                    for mode in ('text', 'vision'):
+                        rows = group['slots'].get((target, phase, repeat, mode), [])
+                        row = rows[0] if len(rows) == 1 and rows[0]['status'] == 'ok' else None
+                        sides.append(row)
+                        counts[mode] += int(row is not None)
+                    text, vision = sides
+                    if text is None or vision is None:
+                        continue
+                    # Defend against accidentally combining observations from
+                    # different placements or settings even under the same ID.
+                    def comparable(row):
+                        identity = _identity(row)
+                        identity['settings'] = {k: v for k, v in identity['settings'].items()
+                                                if k not in ('workload', 'image', 'image_prefix')}
+                        return identity, row.get('deployment_id'), row.get('assigned_gpu_indices')
+                    if comparable(text) == comparable(vision):
+                        pairs.append((text, vision))
+                item = {'run_id': run_id, 'comparison': comparison, 'endpoint': endpoint,
+                        'host': host, 'target': target, 'phase': phase,
+                        'planned_pairs': group['repeats'], 'text_ok': counts['text'],
+                        'vision_ok': counts['vision'], 'paired_ok': len(pairs)}
+                changes = {'ttft_seconds': 'ttft_change_pct', 'stream_tps_estimate': 'stream_tps_change_pct',
+                           'e2e_completion_tps': 'e2e_tps_change_pct'}
+                for metric in VISION_METRICS:
+                    values = [(a.get('metrics', {}).get(metric), b.get('metrics', {}).get(metric))
+                              for a, b in pairs]
+                    values = [(a, b) for a, b in values if dashboard.number(a) and dashboard.number(b)]
+                    item[f'text_{metric}'] = statistics.median(a for a, _ in values) if values else None
+                    item[f'vision_{metric}'] = statistics.median(b for _, b in values) if values else None
+                    if metric in changes:
+                        deltas = [100 * (b / a - 1) for a, b in values if a > 0]
+                        item[changes[metric]] = statistics.median(deltas) if deltas else None
+                result.append(item)
+    return result
+
+
+VISION_DISPLAY = ('endpoint', 'host', 'comparison', 'target', 'phase', 'planned_pairs', 'text_ok', 'vision_ok', 'paired_ok',
+                  'text_prompt_tokens', 'vision_prompt_tokens', 'text_ttft_seconds', 'vision_ttft_seconds',
+                  'ttft_change_pct', 'text_stream_tps_estimate', 'vision_stream_tps_estimate', 'stream_tps_change_pct')
+VISION_HEADERS = ('Endpoint', 'Host', 'Comparison ID', 'Target', 'Prefix phase', 'Planned pairs',
+                  'Text OK', 'Image OK', 'Matched OK', 'Text prompt tokens', 'Image prompt tokens',
+                  'Text TTFT (s)', 'Image TTFT (s)', 'TTFT change (%)',
+                  'Text stream (tok/s)', 'Image stream (tok/s)', 'Stream change (%)')
+
 def _fmt(value):
     if value is None:
         return '-'
@@ -134,6 +218,12 @@ def write_report(records, directory, *, state=None, run_id=None):
         writer.writeheader()
         writer.writerows(rows)
     _write_text(directory / 'configurations.json', json.dumps(identities, indent=2, sort_keys=True) + '\n')
+    vision_rows = summarize_vision_comparisons(records)
+    if vision_rows:
+        with _atomic_text(directory / 'vision-comparison.csv', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=VISION_COLUMNS)
+            writer.writeheader()
+            writer.writerows(vision_rows)
     trials = [r for r in records if r.get('kind') == 'trial']
     counts = {status: sum(r.get('status') == status for r in trials)
               for status in ('ok', 'failed', 'skipped')}
@@ -147,9 +237,15 @@ def write_report(records, directory, *, state=None, run_id=None):
         return _fmt(x).replace('|', '\\|').replace('\n', ' ')
     md.extend(['| ' + ' | '.join(compact) + ' |', '| ' + ' | '.join(['---'] * len(compact)) + ' |'])
     md.extend('| ' + ' | '.join(md_cell(r[k]) for k in compact) + ' |' for r in rows)
+    if vision_rows:
+        md.extend(['', '## Text vs image comparison', '', VISION_NOTES, '',
+                   '[Full comparison CSV](vision-comparison.csv)', '',
+                   '| ' + ' | '.join(VISION_HEADERS) + ' |',
+                   '| ' + ' | '.join(['---'] * len(VISION_DISPLAY)) + ' |'])
+        md.extend('| ' + ' | '.join(md_cell(r[k]) for k in VISION_DISPLAY) + ' |' for r in vision_rows)
     md.extend(['', '## Acquisitions and failures', ''])
     md.extend(f"- {r['endpoint']} on {r.get('host', {}).get('hostname')}: ready in {_fmt(r.get('acquire_seconds'))} s" for r in ready)
-    md.extend(f"- {r['endpoint']}: {r['status']} ({r.get('reason', r.get('kind'))})" for r in issues)
+    md.extend(f"- {_issue_label(r)}: {r['status']} ({r.get('reason', r.get('kind'))})" for r in issues)
     md.extend(['', '## Configuration identities', ''])
     for key, val in identities.items():
         md.extend([f'### {key} — {val["endpoint"]}', '', '```json', json.dumps(val, indent=2, sort_keys=True), '```', ''])
@@ -160,12 +256,17 @@ def write_report(records, directory, *, state=None, run_id=None):
         acquisitions.setdefault(key, []).append(r)
     _write_text(directory / 'report.html', render_html(rows, identities, ready, issues,
                 acquisitions=acquisitions, heading=heading, progress=progress,
-                counts=counts, record_count=len(records), state=state))
+                counts=counts, record_count=len(records), state=state, vision_rows=vision_rows))
     return directory / 'report.html'
 
 
+def _issue_label(row):
+    mode = row.get('vision_mode')
+    return f"{row['endpoint']} ({mode})" if mode else row['endpoint']
+
+
 def render_html(rows, identities, ready, issues, *, acquisitions, heading, progress,
-                counts, record_count, state=None):
+                counts, record_count, state=None, vision_rows=()):
     """Render the dashboard and preserve the complete underlying detail."""
     def esc(value):
         return html.escape(_fmt(value))
@@ -173,10 +274,16 @@ def render_html(rows, identities, ready, issues, *, acquisitions, heading, progr
     columns = (*COLUMNS, 'gpu')
     raw = dashboard.table(columns, [[esc(r[k]) for k in columns] for r in rows], klass='raw')
     details = ''.join(f'<details><summary>{esc(k)} — {esc(v["endpoint"])}</summary><pre>{esc(json.dumps(v, indent=2, sort_keys=True))}</pre></details>' for k, v in identities.items())
-    failures = ''.join(f'<li>{esc(r["endpoint"])}: {esc(r["status"])} — {esc(r.get("reason", r.get("kind")))}</li>' for r in issues)
+    failures = ''.join(f'<li>{esc(_issue_label(r))}: {esc(r["status"])} — {esc(r.get("reason", r.get("kind")))}</li>' for r in issues)
     startups = ''.join(f'<li>{esc(r["endpoint"])} on {esc(r.get("host", {}).get("hostname"))}: {esc(r.get("acquire_seconds"))} s</li>' for r in ready)
     incomplete = [r for r in rows if r['ok'] < r['total']]
     trial_issues = ''.join(f'<li>{esc(r["endpoint"])} [{esc(r["configuration"])}] · {esc(dashboard.context(r["target"]))} · {esc(r["phase"])}: {r["ok"]}/{r["total"]} successful — {esc(r.get("reason") or "No reason recorded")}</li>' for r in incomplete)
+    comparison_html = ''
+    if vision_rows:
+        comparison_html = ('<section><h2>Text vs image comparison</h2><p>' + esc(VISION_NOTES) +
+                           '</p><p><a href="vision-comparison.csv">Full comparison CSV</a></p>' +
+                           dashboard.table(VISION_HEADERS, [[esc(r[k]) for k in VISION_DISPLAY]
+                                                           for r in vision_rows]) + '</section>')
     refresh = '<meta http-equiv="refresh" content="10">' if state == 'Running' else ''
     cards = ((len(identities), 'Measured configurations'), (len(ready), 'Ready acquisitions'),
              (counts['ok'], 'Successful trials'), (counts['skipped'], 'Skipped trials'),
@@ -187,7 +294,7 @@ def render_html(rows, identities, ready, issues, *, acquisitions, heading, progr
             f'<header class="header"><p class="eyebrow">Infer-stack / performance</p><h1>Inference benchmark report</h1><p><strong>{esc(heading)}</strong></p><p>{esc(progress)} {record_count} records; {len(issues)} endpoint/release issues.</p><div class="metrics">{metrics}</div>'
             '<p class="muted">Compare serving performance at matched hardware and workload settings. This is not a model quality benchmark. '
             '<a href="summary.csv">Summary CSV</a> · <a href="configurations.json">Configuration JSON</a> · <a href="report.md">Markdown report</a></p></header>'
-            + dashboard.dashboard_html(rows, identities, acquisitions) +
+            + comparison_html + dashboard.dashboard_html(rows, identities, acquisitions) +
             f'<section><h2>Coverage and diagnostics</h2><h3>Unsuccessful or skipped trial groups ({len(incomplete)})</h3>'
             + (f'<ul>{trial_issues}</ul>' if trial_issues else '<p>None recorded.</p>') +
             f'<h3>Acquisitions ({len(ready)} ready)</h3><ul>{startups}</ul><h3>Endpoint and release issues ({len(issues)})</h3>'

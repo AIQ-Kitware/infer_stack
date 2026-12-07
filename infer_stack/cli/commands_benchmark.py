@@ -52,9 +52,12 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
     contexts = kw.Value('1024,8192,32768,65536,131072,163840', type=str,
                         help='Comma-separated target prompt token counts (approximate).')
     generation_tokens = kw.Value(512, type=int, help='Maximum generated tokens per trial.')
-    image = kw.Value(None, type=str, help='Include a local PNG, JPEG or WebP image in every request.')
+    image = kw.Value(None, type=str, help='Use a local PNG, JPEG or WebP for image requests (also with --compare-vision).')
     vision = kw.Value(False, isflag=True, help='Benchmark with a reproducible synthetic image.')
-    vision_size = kw.Value(512, type=int, help='Synthetic --vision square image side (32-2048 pixels).')
+    compare_vision = kw.Value(False, isflag=True,
+                              help='Compare text-only and image workloads on the same leased endpoint. '
+                                   'Uses a synthetic image unless --image is supplied.')
+    vision_size = kw.Value(512, type=int, help='Synthetic --vision or --compare-vision square image side (32-2048 pixels).')
     repeats = kw.Value(1, type=int, help='Repetitions of each context and prefix workload.')
     timeout = kw.Value(1800, type=float, help='Seconds to wait for endpoint readiness.')
     request_timeout = kw.Value(300, type=float, help='Seconds per inference request.')
@@ -76,10 +79,12 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
         if server_url(config):
             raise SystemExit('benchmark run: execute on the local Compose inference host, not a remote control client')
         try:
+            if config.compare_vision and config.vision:
+                raise ValueError('--compare-vision already includes a vision workload; omit --vision')
             if config.vision and config.image is not None:
                 raise ValueError('choose --vision or --image, not both')
-            image = (solid_color('blue', size=config.vision_size) if config.vision else
-                     ImageInput.load(config.image) if config.image is not None else None)
+            image = (ImageInput.load(config.image) if config.image is not None else
+                     solid_color('blue', size=config.vision_size) if config.vision or config.compare_vision else None)
             contexts = list(dict.fromkeys(int(x) for x in _collect_names(config.contexts)))
             names = _collect_names(config.names) + _collect_names(config.endpoints)
             if not names:
@@ -117,7 +122,7 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
                         controller, endpoint, config, path, run_id, host, descriptor_for=_descriptor_for,
                         contexts=contexts, repeats=config.repeats, generation_tokens=config.generation_tokens,
                         request_timeout=config.request_timeout, effort=config.effort,
-                        on_record=publisher.record, image=image)
+                        on_record=publisher.record, image=image, compare_vision=config.compare_vision)
                 state = 'Finished with failures' if failures else 'Finished'
         except (KeyboardInterrupt, RunCancelled):
             state = 'Interrupted'
