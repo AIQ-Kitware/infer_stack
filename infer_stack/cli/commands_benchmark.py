@@ -50,14 +50,14 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
     request_timeout = kw.Value(None, type=float, help='Seconds per inference request.')
     effort = kw.Value(None, type=str, help='Optional explicit reasoning_effort; otherwise the endpoint default.')
     results = kw.Value(None, type=str, help='Append-only JSONL path; defaults to the infer-stack data directory.')
-    output = kw.Value(None, type=str, help='Report directory; defaults to a unique per-run directory.')
+    output = kw.Value(None, type=str, help='Performance report directory, created only after a successful trial; defaults to a unique per-run directory.')
     suite = kw.Value(None, type=str, help='Built-in long-context workload or a trusted YAML suite file.')
     fields = kw.Value([], nargs='+', type=str, alias=['set'],
                       help='Transient dotted KEY=VALUE overrides, e.g. runtime.max_model_len=196608.')
     plan_only = kw.Value(False, isflag=True, help='Print resolved cases and static placement preview; do not acquire.')
     resume = kw.Value([], nargs='+', type=str, help='Prior ZIP/JSONL results; reuse complete cases on the same identified host/GPU scope.')
     archive = kw.Value(None, type=str, help='ZIP output path (default: results.zip in the report directory).')
-    export_archive = kw.Value(True, isflag=True, help='Write portable result ZIP; use --no-export-archive to disable.')
+    export_archive = kw.Value(True, isflag=True, help='Write portable result ZIP when measurements exist; use --no-export-archive to disable.')
     final_report_only = kw.Value(False, isflag=True, help='Write the report only when the sweep ends; still log each result.')
 
     @classmethod
@@ -175,12 +175,17 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
                 raise ValueError('archive must not overwrite a resume input')
         except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
             raise SystemExit(f'benchmark run: {exc}') from None
-        return execution.execute(
+        result = execution.execute(
             controller, config, cases, options, image, campaign_id=campaign_id, suite_name=suite_name,
             scope_id=scope_id, devices=devices, inventory=inventory, host=host, path=path,
             destination=destination, run_id=run_id, archive=archive, previous=previous,
             descriptor_for=_descriptor_for, allowed_gpus=allowed, skip_display=skip_display,
             skip_incompatible=skip_incompatible, plan_only=config.plan_only)
+        # Explicitly terminate on operational failure, independent of modal
+        # dispatch's return-value handling. Execution has printed diagnostics.
+        if result:
+            raise SystemExit(result)
+        return 0
 
 
 class BenchmarkReportCLI(_PathOverridesMixin):

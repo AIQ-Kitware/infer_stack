@@ -9,10 +9,9 @@ from infer_stack.benchmark import ledger, report, runner
 def test_live_report_after_durable_append(tmp_path, capsys):
     path = tmp_path / 'ledger.jsonl'
     publisher = report.LiveReport(tmp_path / 'run', 'run')
-    html = publisher.start()
-    assert 'Run run: Running' in html.read_text()
-    assert 'http-equiv="refresh"' in html.read_text()
-    assert '0 trial observations' in html.read_text()
+    assert publisher.start() is None
+    html = publisher.directory / 'report.html'
+    assert not html.exists()
 
     base = runner.record_base('run', 'example', {}, {})
     seen = []
@@ -31,6 +30,8 @@ def test_live_report_after_durable_append(tmp_path, capsys):
     text = capsys.readouterr().out
     assert 'prompt 8,181 tok' in text and 'stream 99.9 tok/s' in text
     assert 'cached - tok' in text
+    assert 'Run run: Running' in html.read_text()
+    assert 'http-equiv="refresh"' in html.read_text()
     assert '1 trial observations: 1 successful' in html.read_text()
     assert '8181' in (html.parent / 'summary.csv').read_text()
 
@@ -73,7 +74,8 @@ def test_report_failure_is_advisory_and_recovers(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(report, 'write_report', fail)
     assert publisher.start() is None
     for _ in range(2):
-        runner.emit(path, base, on_record=publisher.record, kind='endpoint', status='ready')
+        runner.emit(path, base, on_record=publisher.record, kind='trial', status='ok',
+                    target_context=8192, phase='fresh', metrics={'prompt_tokens': 8192})
     assert len(ledger.read([path])) == 2
     assert len(publisher.records) == 2
     assert capsys.readouterr().err.count('Benchmark report update failed') == 1
@@ -89,7 +91,11 @@ def test_final_report_only(tmp_path):
     assert publisher.start() is None
     publisher.record({'id': 'ignored'})
     assert not publisher.directory.exists()
-    html = publisher.finish([], state='Finished')
+    assert publisher.finish([], state='Finished with failures') is None
+    assert not publisher.directory.exists()
+    row = {**runner.record_base('run', 'example', {}, {}), 'kind': 'trial', 'status': 'ok',
+           'target_context': 8192, 'phase': 'fresh', 'metrics': {'prompt_tokens': 8192}}
+    html = publisher.finish([row], state='Finished')
     assert html == Path(publisher.directory) / 'report.html'
     assert 'Finished' in html.read_text()
     assert 'http-equiv="refresh"' not in html.read_text()

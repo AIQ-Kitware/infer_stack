@@ -64,3 +64,16 @@ link to `docs/benchmark-campaigns.md`; `examples/benchmarks/qwen4-vision-context
 is a working suite definition. The immediate real workload is the 196k F16
 vision override on Toothbrush GPU 1 using `--suite long-context --compare-vision`.
 Do not add an unmeasured permanent 196k vision profile simply to benchmark it.
+
+
+### Follow-up: failed benchmark exit and artifact semantics (December 7)
+
+Toothbrush's 196k vision override was refused before acquisition because GPU 1
+was held by a live 128K vision lease. The controller's admission check was
+correct. The automatic empty report/ZIP and generic completion lines were not.
+Make failure explicit on stderr and at the CLI process boundary. Only successful
+trials enable automatic performance-report creation; failed-only attempts and
+all-skipped plans retain durable coverage in the ledger for explicit export.
+Partial measured runs retain their outputs, labeled partial, and exit nonzero.
+Never evict existing leases automatically or overwrite previous result paths
+on a zero-measurement run. Live reports are delayed until the first success.

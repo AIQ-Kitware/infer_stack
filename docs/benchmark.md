@@ -243,19 +243,23 @@ the host machine ID, GPU UUIDs, and hardware/model identifiers: treat it as
 infrastructure metadata when sharing. A partially written last line from a crash
 is rejected explicitly; preserve a copy and repair before appending.
 
-Each run prints the report directory at startup and writes `report.html`,
-`report.md`, `summary.csv` and `configurations.json` there before the first
-acquisition and after each durable ledger observation. Open the HTML in a
-browser while the sweep is running; it refreshes every ten seconds until the
-final report is published. The terminal prints the reported prompt and output
+Each run prints its run ID and ledger path at startup. After the first
+successful measured trial it announces the live report and writes `report.html`,
+`report.md`, `summary.csv` and `configurations.json`, updating them after each
+subsequent durable ledger observation. Open the HTML in a browser while the
+sweep is running; it refreshes every ten seconds until the final report is
+published. Failed acquisition or any other run with no successful trials
+exits nonzero, prints an error to stderr, and writes no automatic report or ZIP.
+Its diagnostic observations remain in the ledger. Partial measurements are
+retained and labeled partial, but an incomplete failed run still exits nonzero. The terminal prints the reported prompt and output
 token counts, TTFT, estimated streamed and end-to-end generation rates, cached
 tokens (if available), and elapsed time after each request. Failed and skipped
 trials are also printed. No metrics are fabricated for missing API usage.
 
 Reports are replaced atomically per file. They are derived snapshots, not a
 second source of truth. A failed live report update warns without aborting the
-benchmark. The final snapshot is rebuilt from the ledger even on graceful
-interruption. A hard kill can leave a stale report marked Running; use the
+benchmark. If there are successful trials, the final snapshot is rebuilt from
+the ledger even on graceful interruption. A hard kill can leave a stale report marked Running; use the
 ledger to recover all durable observations. Use `--final-report-only` to omit
 intermediate report writes for large sweeps; terminal results and the ledger
 remain incremental.

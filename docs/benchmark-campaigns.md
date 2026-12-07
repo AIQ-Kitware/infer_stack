@@ -48,10 +48,12 @@ weight admission checks and server readiness are decided at execution time.
 If placement fails, the benchmark prints the ordinary controller admission
 reasons locally, including conflicting GPU holders when available. Inspect
 `infer-stack leases --backend compose` before releasing any existing lease;
-use `infer-stack doctor` for runtime failures. The report and portable archive
-retain the failure classification but not arbitrary admission error text,
-which may include private runtime configuration. A static `--plan-only`
-preview is not proof that the GPU is free.
+use `infer-stack doctor` for runtime failures. The command prints `ERROR:`
+to stderr and exits nonzero. Failure-only runs keep their diagnostic records
+in the ledger, not in an automatically generated empty performance report or
+ZIP. The ledger (and any explicit export) retains the failure classification
+but not arbitrary admission error text, which may include private runtime
+configuration. A static `--plan-only` preview is not proof that the GPU is free.
 
 `--set` accepts one or more dotted `KEY=VALUE` assignments (YAML scalar/list/
 mapping values). Supported paths include `runtime.*`, `placement.*`,
@@ -110,7 +112,10 @@ Suite v1 is plain YAML with `schema: infer-stack-benchmark-suite/1`, `name`,
   count as success. Contexts beyond the configured capacity are explicit skips.
   A case needs every non-skipped phase of every applicable target/repetition,
   a successful target for each requested modality, and successful lease release
-  to count as complete. Run exit is nonzero for unsuccessful attempted cases.
+  to count as complete. Run exit is nonzero for unsuccessful attempted cases
+  or a run with zero successful trials (including an entirely skipped suite).
+  A suite with successful cases and only expected static hardware skips may
+  succeed; its skipped cases remain visible in the coverage.
 
 The YAML is the workload authority; use only local execution and output flags
 with a file suite, rather than mixing in ad-hoc endpoint/workload overrides.
@@ -118,12 +123,25 @@ Keep the original suite and associated inputs with the organizer.
 
 ## Results: automatic portable archives
 
-Every `benchmark run` prints the report directory and writes `results.zip`
-there by default. `--archive ./qwen4-results.zip` specifies a predictable
-path, `--no-export-archive` opts out. Existing `--results` (durable ledger),
+`benchmark run` prints its run ID and durable ledger path at startup. It
+creates and announces the live performance report after the first successful
+trial. A measured run writes `results.zip` in the report directory by default.
+`--archive ./qwen4-results.zip` specifies a predictable path,
+`--no-export-archive` opts out. Existing `--results` (durable ledger),
 `--output` (live report directory) and `--final-report-only` still work.
 The append-only ledger remains the source of truth. The archive is generated
 from it, not from arbitrary files in the report directory.
+
+- A successful run with measurements prints `Report:` and `Archive:`
+  (unless archive export is disabled) and exits zero.
+- A failed/interrupted run with successful measurements retains them in a
+  `Partial report:` and `Partial archive:` and exits nonzero.
+- A run with no successful measurements prints an error and the diagnostic
+  ledger/run ID, exits nonzero, and creates or overwrites neither performance
+  report nor ZIP. An explicitly requested diagnostic export remains available
+  via `benchmark export --run-id RUN_ID`, including failed and skipped cases.
+  This is also how participants can return evidence of wholly incompatible
+  hardware. `--plan-only` is a separate non-executing preview.
 
 The ZIP contains `manifest.json` (schema, run IDs, completeness/state, counts,
 SHA256/size for each member), `observations.jsonl`, public `plan.json`,
@@ -145,8 +163,9 @@ infer-stack benchmark export --output ./benchmark-results.zip
 ```
 
 Use `--run-id` to export only a particular run, or supply JSONL/ZIP paths to
-export their union. Graceful interruption writes partial results automatically;
-a hard kill may require this explicit export. ZIP ingestion verifies the
+export their union. Graceful interruption writes partial results automatically
+if any successful trials exist; otherwise the ledger is retained for explicit
+export. A hard kill may also require this explicit export. ZIP ingestion verifies the
 member allowlist, sizes, checksums and observation counts; no members are
 extracted or executed. Checksums detect corruption, not sender authenticity.
 

@@ -62,7 +62,8 @@ def bench(tmp_path, monkeypatch):
 
 def test_one_acquisition_two_workloads_and_paired_report(bench, tmp_path):
     publisher = report.LiveReport(tmp_path / 'report', 'run')
-    html = publisher.start()
+    assert publisher.start() is None
+    html = publisher.directory / 'report.html'
     assert bench.run(on_record=publisher.record) == 0
     records = ledger.read([bench.path])
     trials = [r for r in records if r['kind'] == 'trial']
@@ -214,7 +215,8 @@ def test_placement_failure_reports_details_locally(bench, capsys, capacity):
 
     bench.controller.acquire = refused
     assert bench.run() == 1
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
+    assert 'ERROR:' in output
     assert detail in output
     assert 'infer-stack leases' in output
     records = ledger.read([bench.path])

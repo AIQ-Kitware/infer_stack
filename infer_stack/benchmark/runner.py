@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import os
+import sys
 import time
 import uuid
 from functools import partial
@@ -286,10 +287,11 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         record(base, kind='endpoint', status='failed', reason=reason,
                error_type='PlacementError', placement_capacity=exc.capacity,
                acquire_seconds=time.monotonic() - started)
-        print(f'  failed: {reason}', flush=True)
+        print(f'ERROR: {reason}', file=sys.stderr, flush=True)
         for detail in exc.reasons or ['could not place: ' + ', '.join(exc.deployment_ids)]:
-            print(f'    {detail}', flush=True)
-        print('  No benchmark lease kept. See `infer-stack leases` and `infer-stack doctor`.', flush=True)
+            print(f'    {detail}', file=sys.stderr, flush=True)
+        print('  No benchmark lease kept. See `infer-stack leases` and `infer-stack doctor`.',
+              file=sys.stderr, flush=True)
         return failures + 1
     except Exception as exc:
         record(base, kind='endpoint', status='failed', reason=_reason(exc),

@@ -96,3 +96,12 @@ def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys):
     capsys.readouterr()
     assert cli.BenchmarkCampaignStatusCLI.main(argv=[str(dest), '--json']) == 0
     assert capsys.readouterr().out.strip() == '[]'
+
+
+def test_failed_campaign_propagates_process_exit(cli_backend, monkeypatch):
+    from infer_stack.benchmark import execution
+    from infer_stack.cli import main
+    monkeypatch.setattr(execution, 'execute', lambda *a, **kw: 1)
+    with pytest.raises(SystemExit) as exc:
+        main(['benchmark', 'run', 'example', '--backend', 'compose', '--allowed-gpus', '1'])
+    assert exc.value.code == 1

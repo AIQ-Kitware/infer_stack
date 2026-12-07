@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from infer_stack.benchmark import bundle, campaign, execution, hardware, ledger, runner
+from infer_stack.benchmark import bundle, campaign, execution, hardware, ledger, report, runner
 from infer_stack.hardware import simulate_inventory
 from infer_stack.leasing import Catalog
 from infer_stack.leasing.routes import RoutePlan
@@ -130,7 +130,8 @@ def run_campaign(tmp_path, monkeypatch):
             path=tmp_path / 'ledger.jsonl', destination=tmp_path / run_id, run_id=run_id,
             archive=tmp_path / f'{run_id}.zip', previous=list(previous), descriptor_for=descriptor,
             allowed_gpus=[1], skip_display=False, **kwargs)
-    return NS(run=run, calls=calls, cases=cases, request=request, path=tmp_path)
+    return NS(run=run, calls=calls, cases=cases, request=request, path=tmp_path,
+              controller=ctl, config=config, options=opts)
 
 
 def test_execute_and_resume(run_campaign):
@@ -165,8 +166,120 @@ def test_interrupted_run_exports_outstanding_cases(run_campaign):
         raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         f.run('interrupted', request_fn=interrupt)
-    records = bundle.read_archive(f.path / 'interrupted.zip')
+    records = ledger.read([f.path / 'ledger.jsonl'])
+    assert not (f.path / 'interrupted.zip').exists()
+    assert not (f.path / 'interrupted').exists()
     assert {r['status'] for r in campaign.coverage(records)} == {'interrupted', 'outstanding'}
+    assert len([c for c in f.calls if c[0] == 'release']) == 1
+
+
+@pytest.mark.parametrize('final_only', [True, False])
+def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, final_only):
+    from infer_stack.leasing.backend import PlacementError
+    f = run_campaign
+    f.config.final_report_only = final_only
+    f.cases[:] = f.cases[:1]
+
+    def refuse(*args, **kwargs):
+        raise PlacementError(['deployment'], ['gpus [1] already in use'])
+
+    f.controller.acquire = refuse
+    assert f.run('refused') == 1
+    out, err = capsys.readouterr()
+    assert 'ERROR: GPU placement refused' in err
+    assert 'gpus [1] already in use' in err
+    assert 'ERROR: benchmark produced no successful inference trials' in err
+    assert 'infer-stack benchmark export --run-id refused' in err
+    assert not any(label in out for label in ('Live report:', 'Report:', 'Archive:'))
+    assert not (f.path / 'refused').exists()
+    assert not (f.path / 'refused.zip').exists()
+    records = ledger.read([f.path / 'ledger.jsonl'])
+    assert {r['status'] for r in campaign.coverage(records)} == {'failed'}
+    assert not report.has_measurements(records)
+    assert not f.calls
+
+
+def test_zero_successful_requests_does_not_overwrite_outputs(run_campaign, capsys):
+    f = run_campaign
+    f.config.final_report_only = False
+    (f.path / 'failed').mkdir()
+    previous = f.path / 'failed' / 'report.html'
+    previous.write_text('previous report')
+    archive = f.path / 'failed.zip'
+    archive.write_bytes(b'previous archive')
+
+    def reject(*args, **kwargs):
+        if kwargs['max_tokens'] != 1:
+            raise RuntimeError('HTTP 500')
+        return f.request(*args, **kwargs)
+
+    assert f.run('failed', request_fn=reject) == 1
+    assert previous.read_text() == 'previous report'
+    assert archive.read_bytes() == b'previous archive'
+    out, err = capsys.readouterr()
+    assert 'HTTP 500' in err and 'no successful inference trials' in err
+    assert 'Live report:' not in out
+    records = ledger.read([f.path / 'ledger.jsonl'])
+    assert not report.has_measurements(records)
+    assert any(r['kind'] == 'trial' and r['status'] == 'failed' for r in records)
+    assert len([c for c in f.calls if c[0] == 'release']) == 2
+
+
+def test_partial_results_retained_but_run_fails(run_campaign, capsys):
+    f = run_campaign
+    f.config.final_report_only = False
+    f.cases[:] = f.cases[:1]
+
+    def reject_image(*args, **kwargs):
+        if kwargs.get('image') and kwargs['max_tokens'] != 1:
+            raise RuntimeError('HTTP 500')
+        return f.request(*args, **kwargs)
+
+    assert f.run('partial', request_fn=reject_image) == 1
+    out, err = capsys.readouterr()
+    assert 'Live report:' in out
+    assert 'Partial report:' in out and 'Partial archive:' in out
+    assert 'ERROR: benchmark finished with failures' in err
+    assert (f.path / 'partial' / 'report.html').exists()
+    records = bundle.read_archive(f.path / 'partial.zip')
+    assert report.has_measurements(records)
+    assert {r['status'] for r in campaign.coverage(records)} == {'failed'}
+    with zipfile.ZipFile(f.path / 'partial.zip') as z:
+        assert json.loads(z.read('manifest.json'))['state'] == 'Finished with failures'
+
+
+def test_all_incompatible_cases_are_not_success(run_campaign, monkeypatch, capsys):
+    f = run_campaign
+    monkeypatch.setattr(campaign, 'placement_preview', lambda *a, **kw: {
+        'compatible': False, 'reason': 'declared placement cannot fit selected hardware'})
+    assert f.run('skipped', skip_incompatible=True) == 1
+    out, err = capsys.readouterr()
+    assert 'Skipped: declared placement' in out
+    assert 'no successful inference trials' in err
+    assert not f.calls
+    assert not (f.path / 'skipped.zip').exists()
+    assert not (f.path / 'skipped').exists()
+    assert {r['status'] for r in campaign.coverage(ledger.read([f.path / 'ledger.jsonl']))} == {'skipped'}
+
+
+def test_interrupt_after_measurement_keeps_partial_results(run_campaign, capsys):
+    f = run_campaign
+    n = 0
+
+    def interrupt(*args, **kwargs):
+        nonlocal n
+        if kwargs['max_tokens'] != 1:
+            n += 1
+            if n > 1:
+                raise KeyboardInterrupt
+        return f.request(*args, **kwargs)
+
+    with pytest.raises(KeyboardInterrupt):
+        f.run('interrupt-partial', request_fn=interrupt)
+    out, err = capsys.readouterr()
+    assert 'Partial report:' in out and 'Partial archive:' in out
+    assert 'ERROR: benchmark interrupted' in err
+    assert report.has_measurements(bundle.read_archive(f.path / 'interrupt-partial.zip'))
     assert len([c for c in f.calls if c[0] == 'release']) == 1
 
 

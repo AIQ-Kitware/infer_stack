@@ -355,12 +355,18 @@ def render_html(rows, identities, ready, issues, *, acquisitions, heading, progr
             '<p class="footer">Cache share is the ratio of reported median cached and prompt counts, not a per-trial hit rate. Ready times are medians when repeated. Largest successful target is not the endpoint maximum. All rates and latencies are descriptive; missing points are gaps, and early stopping may change output length.</p></section></main></body></html>')
 
 
+def has_measurements(records):
+    """A planned, ready, skipped, or failed event is not a measured trial."""
+    return any(r.get('kind') == 'trial' and r.get('status') == 'ok' for r in records)
+
+
 class LiveReport:
     """Publish per-run snapshots after durable ledger appends, outside GPU timing.
 
     A reporting error must not abort a request, skip a trial, or leak a lease.
     The append-only ledger is still authoritative; the final snapshot is read
     from it by the CLI, including any observation appended before cancellation.
+    Do not create a performance report until at least one trial succeeds.
     """
 
     def __init__(self, directory, run_id, *, enabled=True):
@@ -385,14 +391,17 @@ class LiveReport:
         return path
 
     def start(self):
-        if self.enabled:
+        if self.enabled and has_measurements(self.records):
             return self.publish(self.records, state='Running')
         return None
 
     def record(self, row):
         if self.enabled:
             self.records.append(row)
-            self.publish(self.records, state='Running')
+            return self.start()
+        return None
 
     def finish(self, records, *, state):
-        return self.publish(records, state=state)
+        if has_measurements(records):
+            return self.publish(records, state=state)
+        return None

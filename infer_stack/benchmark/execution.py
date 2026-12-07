@@ -1,6 +1,7 @@
 """Campaign orchestration over the existing single-endpoint benchmark runner."""
 from __future__ import annotations
 
+import shlex
 import sys
 import uuid
 from pathlib import Path
@@ -33,6 +34,15 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
     publisher = report.LiveReport(destination, run_id, enabled=not config.final_report_only)
     failures = 0
     state = 'Aborted'
+    live_announced = False
+
+    def publish(row):
+        nonlocal live_announced
+        live = publisher.record(row)
+        if live is not None and not live_announced:
+            print(f'Live report: {live}', flush=True)
+            live_announced = True
+
     reused = []
     # Capture the invocation's catalog once; the backend catalog is replaced
     # by the recovery union during admission. Never derive the next input
@@ -43,12 +53,9 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
         sources = catalog_sources(controller.backend.catalog)
     planned = []
     temporary_aliases = set()
-    print(f'Benchmark {suite_name} / {run_id}\nAppend-only ledger: {path}\nReport directory: {destination}', flush=True)
+    print(f'Benchmark {suite_name} / {run_id}\nAppend-only ledger: {path}', flush=True)
     try:
         with cancellation_signals():
-            live = publisher.start()
-            if live is not None:
-                print(f'Live report: {live}', flush=True)
             # Record intended coverage before attempting any acquisition. A
             # cancelled run still says which later cases were never attempted.
             for case, preview in zip(cases, previews):
@@ -60,7 +67,7 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                 base = {**meta, **runner.record_base(run_id, case.endpoint.alias, host, {})}
                 event = runner.emit(path, base, kind='case', status='planned',
                                     placement_preview=preview, requested_configuration=case.public(),
-                                    on_record=publisher.record)
+                                    on_record=publish)
                 planned.append((case, preview, meta, base, event))
             for case, preview, meta, base, event in planned:
                 print(f'Case {case.profile} ({case.case_id[:12]}) {case.endpoint.alias}', flush=True)
@@ -68,19 +75,20 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                 if old:
                     reused.extend(old)
                     for row in old:
-                        publisher.record(row)
+                        publish(row)
                     runner.emit(path, base, kind='case', status='reused',
-                                reused_attempt_id=old[0]['attempt_id'], on_record=publisher.record)
+                                reused_attempt_id=old[0]['attempt_id'], on_record=publish)
                     print('  already completed in supplied results; reusing observations', flush=True)
                     continue
                 if not preview['compatible'] and skip_incompatible:
-                    runner.emit(path, base, kind='case', status='skipped', reason=preview['reason'], on_record=publisher.record)
+                    runner.emit(path, base, kind='case', status='skipped', reason=preview['reason'], on_record=publish)
+                    print(f"  Skipped: {preview['reason']}", flush=True)
                     continue
                 rows = [event]
-                runner.emit(path, base, kind='case', status='running', on_record=publisher.record)
+                runner.emit(path, base, kind='case', status='running', on_record=publish)
                 def observe(row):
                     rows.append(row)
-                    publisher.record(row)
+                    publish(row)
                 runtime_config = SimpleNamespace(timeout=options['timeout'], base_url=config.base_url,
                                                  api_key_env=config.api_key_env, allowed_gpus=config.allowed_gpus)
                 case_sources = None
@@ -102,13 +110,20 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                     status = campaign.case_status(rows, count)
                     if status != 'ok':
                         failures += 1
-                    runner.emit(path, base, kind='case', status=status, on_record=publisher.record)
+                        # Only ledger-safe diagnostic summaries here. The runner
+                        # prints private placement details locally at the source.
+                        reasons = list(dict.fromkeys(r['reason'] for r in rows
+                            if r.get('status') in ('failed', 'skipped') and r.get('reason')))
+                        detail = '; '.join(reasons) or 'required trials or release did not complete'
+                        print(f'ERROR: benchmark case {case.profile} {status}: {detail}',
+                              file=sys.stderr, flush=True)
+                    runner.emit(path, base, kind='case', status=status, on_record=publish)
                 except BaseException as exc:
                     # In particular, release failures must stop the campaign;
                     # do not blindly acquire the next model on a stranded GPU.
                     status = 'interrupted' if isinstance(exc, (KeyboardInterrupt, RunCancelled)) else 'failed'
                     runner.emit(path, base, kind='case', status=status,
-                                reason=type(exc).__name__, on_record=publisher.record)
+                                reason=type(exc).__name__, on_record=publish)
                     raise
             # Scope pruning to the content-addressed aliases used by this run.
             # Controller rechecks liveness/current catalog under its publication
@@ -125,8 +140,8 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                     failures += 1
                     runner.emit(path, runner.record_base(run_id, 'benchmark-campaign', host, {}),
                                 kind='cleanup', status='failed', reason=type(exc).__name__,
-                                on_record=publisher.record)
-                    print('Benchmark route cleanup incomplete; inspect infer-stack routes', file=sys.stderr)
+                                on_record=publish)
+                    print('ERROR: benchmark route cleanup incomplete; inspect infer-stack routes', file=sys.stderr, flush=True)
             state = 'Finished with failures' if failures else 'Finished'
     except (KeyboardInterrupt, RunCancelled):
         state = 'Interrupted'
@@ -135,14 +150,37 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
         try:
             records = bundle._dedup([*reused, *([r for r in ledger.read([path]) if r['run_id'] == run_id]
                                                    if Path(path).exists() else [])])
-            final = publisher.finish(records, state=state)
-            if final is not None:
-                print(f'Report: {final}', flush=True)
-            else:
+            if not report.has_measurements(records):
+                # Failure/skip evidence is durable, but it is not a performance
+                # result. Do not create or overwrite user-selected output paths.
                 failures += 1
-            if archive is not None:
-                print(f'Archive: {bundle.write_archive(archive, records, plan=plan, state=state, run_id=run_id)}', flush=True)
+                print('ERROR: benchmark produced no successful inference trials; '
+                      'no performance report or archive written.', file=sys.stderr, flush=True)
+                if records:
+                    print(f'Run {run_id}: diagnostic records remain in {path}. '
+                          f'Use `infer-stack benchmark export --run-id {run_id} {shlex.quote(str(path))}` '
+                          'to export them explicitly.', file=sys.stderr, flush=True)
+                else:
+                    print(f'Run {run_id}: no durable records were found in {path}.',
+                          file=sys.stderr, flush=True)
+            else:
+                partial = state != 'Finished'
+                final = publisher.finish(records, state=state)
+                if final is not None:
+                    print(f'{"Partial report" if partial else "Report"}: {final}', flush=True)
+                else:
+                    failures += 1
+                    partial = True
+                    if state == 'Finished':
+                        state = 'Finished with failures'
+                if archive is not None:
+                    exported = bundle.write_archive(archive, records, plan=plan, state=state, run_id=run_id)
+                    print(f'{"Partial archive" if partial else "Archive"}: {exported}', flush=True)
+                if partial:
+                    print(f'ERROR: benchmark {state.lower()}; partial measurements retained in {path}.',
+                          file=sys.stderr, flush=True)
         except Exception as exc:
             failures += 1
-            print(f'Unable to finish benchmark export ({type(exc).__name__}); ledger remains at {path}', file=sys.stderr, flush=True)
+            print(f'ERROR: unable to finish benchmark export ({type(exc).__name__}); ledger remains at {path}',
+                  file=sys.stderr, flush=True)
     return 1 if failures else 0

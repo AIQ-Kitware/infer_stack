@@ -10,6 +10,9 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
   the user's catalog; resolve bundled profiles without a manual import.
 - Automatically export checksummed result ZIPs, ingest/deduplicate JSONL and
   ZIP results offline, expose campaign coverage and resume complete local cases.
+- Emit explicit stderr errors and nonzero exit status for failed benchmarks;
+  defer live reporting until a successful trial, keep failure-only diagnostics
+  in the ledger, and label partial performance results as partial.
 - Sample host CPU/swap/major-fault counters and available RAM during requests;
   document a single-command participant workflow and a runnable Qwen4 suite.
 
