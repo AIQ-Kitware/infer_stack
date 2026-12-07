@@ -174,7 +174,7 @@ def test_interrupted_run_exports_outstanding_cases(run_campaign):
 
 
 @pytest.mark.parametrize('final_only', [True, False])
-def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, final_only):
+def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, benchmark_logs, final_only):
     from infer_stack.leasing.backend import PlacementError
     f = run_campaign
     f.config.final_report_only = final_only
@@ -185,11 +185,12 @@ def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, f
 
     f.controller.acquire = refuse
     assert f.run('refused') == 1
-    out, err = capsys.readouterr()
-    assert 'ERROR: GPU placement refused' in err
-    assert 'gpus [1] already in use' in err
-    assert 'ERROR: benchmark produced no successful inference trials' in err
-    assert 'infer-stack benchmark export --run-id refused' in err
+    out = capsys.readouterr().out
+    errors = '\n'.join(msg for level, msg in benchmark_logs if level == 'ERROR')
+    assert 'GPU placement refused' in errors and 'gpus [1] already in use' in errors
+    assert 'Benchmark produced no successful inference trials' in errors
+    assert any('infer-stack benchmark export --run-id refused' in msg for level, msg in benchmark_logs if level == 'INFO')
+    assert 'GPU placement refused' not in out and 'gpus [1] already in use' not in out
     assert not any(label in out for label in ('Live report:', 'Report:', 'Archive:'))
     assert not (f.path / 'refused').exists()
     assert not (f.path / 'refused.zip').exists()
@@ -199,7 +200,7 @@ def test_refused_placement_is_error_without_empty_report(run_campaign, capsys, f
     assert not f.calls
 
 
-def test_zero_successful_requests_does_not_overwrite_outputs(run_campaign, capsys):
+def test_zero_successful_requests_does_not_overwrite_outputs(run_campaign, capsys, benchmark_logs):
     f = run_campaign
     f.config.final_report_only = False
     (f.path / 'failed').mkdir()
@@ -216,8 +217,10 @@ def test_zero_successful_requests_does_not_overwrite_outputs(run_campaign, capsy
     assert f.run('failed', request_fn=reject) == 1
     assert previous.read_text() == 'previous report'
     assert archive.read_bytes() == b'previous archive'
-    out, err = capsys.readouterr()
-    assert 'HTTP 500' in err and 'no successful inference trials' in err
+    out = capsys.readouterr().out
+    errors = '\n'.join(msg for level, msg in benchmark_logs if level == 'ERROR')
+    assert 'HTTP 500' in errors and 'no successful inference trials' in errors
+    assert 'HTTP 500' not in out
     assert 'Live report:' not in out
     records = ledger.read([f.path / 'ledger.jsonl'])
     assert not report.has_measurements(records)
@@ -225,7 +228,7 @@ def test_zero_successful_requests_does_not_overwrite_outputs(run_campaign, capsy
     assert len([c for c in f.calls if c[0] == 'release']) == 2
 
 
-def test_partial_results_retained_but_run_fails(run_campaign, capsys):
+def test_partial_results_retained_but_run_fails(run_campaign, capsys, benchmark_logs):
     f = run_campaign
     f.config.final_report_only = False
     f.cases[:] = f.cases[:1]
@@ -236,10 +239,10 @@ def test_partial_results_retained_but_run_fails(run_campaign, capsys):
         return f.request(*args, **kwargs)
 
     assert f.run('partial', request_fn=reject_image) == 1
-    out, err = capsys.readouterr()
+    out = capsys.readouterr().out
     assert 'Live report:' in out
     assert 'Partial report:' in out and 'Partial archive:' in out
-    assert 'ERROR: benchmark finished with failures' in err
+    assert any('Benchmark finished with failures' in msg for level, msg in benchmark_logs if level == 'ERROR')
     assert (f.path / 'partial' / 'report.html').exists()
     records = bundle.read_archive(f.path / 'partial.zip')
     assert report.has_measurements(records)
@@ -248,21 +251,22 @@ def test_partial_results_retained_but_run_fails(run_campaign, capsys):
         assert json.loads(z.read('manifest.json'))['state'] == 'Finished with failures'
 
 
-def test_all_incompatible_cases_are_not_success(run_campaign, monkeypatch, capsys):
+def test_all_incompatible_cases_are_not_success(run_campaign, monkeypatch, capsys, benchmark_logs):
     f = run_campaign
     monkeypatch.setattr(campaign, 'placement_preview', lambda *a, **kw: {
         'compatible': False, 'reason': 'declared placement cannot fit selected hardware'})
     assert f.run('skipped', skip_incompatible=True) == 1
-    out, err = capsys.readouterr()
-    assert 'Skipped: declared placement' in out
-    assert 'no successful inference trials' in err
+    out = capsys.readouterr().out
+    assert 'declared placement' not in out
+    assert any('declared placement' in msg for level, msg in benchmark_logs if level == 'WARNING')
+    assert any('no successful inference trials' in msg for level, msg in benchmark_logs if level == 'ERROR')
     assert not f.calls
     assert not (f.path / 'skipped.zip').exists()
     assert not (f.path / 'skipped').exists()
     assert {r['status'] for r in campaign.coverage(ledger.read([f.path / 'ledger.jsonl']))} == {'skipped'}
 
 
-def test_interrupt_after_measurement_keeps_partial_results(run_campaign, capsys):
+def test_interrupt_after_measurement_keeps_partial_results(run_campaign, capsys, benchmark_logs):
     f = run_campaign
     n = 0
 
@@ -276,9 +280,9 @@ def test_interrupt_after_measurement_keeps_partial_results(run_campaign, capsys)
 
     with pytest.raises(KeyboardInterrupt):
         f.run('interrupt-partial', request_fn=interrupt)
-    out, err = capsys.readouterr()
+    out = capsys.readouterr().out
     assert 'Partial report:' in out and 'Partial archive:' in out
-    assert 'ERROR: benchmark interrupted' in err
+    assert any('Benchmark interrupted' in msg for level, msg in benchmark_logs if level == 'ERROR')
     assert report.has_measurements(bundle.read_archive(f.path / 'interrupt-partial.zip'))
     assert len([c for c in f.calls if c[0] == 'release']) == 1
 

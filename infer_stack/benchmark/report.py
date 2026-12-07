@@ -377,14 +377,13 @@ class LiveReport:
         self.error = None
 
     def publish(self, records, *, state):
-        import sys
+        from .._log import logger
         try:
             path = write_report(records, self.directory, state=state, run_id=self.run_id)
         except Exception as exc:
             message = f'{type(exc).__name__}: {exc}'
             if self.error != message:
-                print(f'Benchmark report update failed (ledger remains authoritative): {message}',
-                      file=sys.stderr, flush=True)
+                logger.warning('Benchmark report update failed (ledger remains authoritative): {}', message)
             self.error = message
             return None
         self.error = None

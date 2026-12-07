@@ -25,3 +25,18 @@ def isolate_infer_stack_roots(tmp_path, monkeypatch):
     """Point the config and data roots at this test's tmp_path."""
     monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path / 'config'))
     monkeypatch.setenv(DATA_DIR_ENV, str(tmp_path / 'data'))
+
+
+@pytest.fixture
+def benchmark_logs():
+    """Capture real Loguru records without replacing the production formatter."""
+    from infer_stack._log import logger
+
+    records = []
+    logger.enable('infer_stack')
+    sink = logger.add(lambda msg: records.append((msg.record['level'].name, msg.record['message'])))
+    try:
+        yield records
+    finally:
+        logger.remove(sink)
+        logger.disable('infer_stack')

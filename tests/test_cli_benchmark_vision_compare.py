@@ -12,6 +12,14 @@ from infer_stack.vision import solid_color
 from test_leasing_profile import cat
 
 
+@pytest.fixture(autouse=True)
+def cli_logs(monkeypatch, benchmark_logs):
+    # Keep the capture sink rather than resetting process-global loguru sinks.
+    from infer_stack._log import logger
+    monkeypatch.setattr('infer_stack._log.configure_logging', lambda: logger)
+    return benchmark_logs
+
+
 @pytest.fixture
 def cli_backend(tmp_path, monkeypatch):
     from infer_stack import leasing
@@ -59,9 +67,11 @@ def test_compare_vision_cli(tmp_path, cli_backend, custom):
     assert kw['archive'] == tmp_path / 'report' / 'results.zip'
 
 
-def test_compare_vision_cli_conflicting_flags():
-    with pytest.raises(SystemExit, match='already includes a vision workload'):
+def test_compare_vision_cli_conflicting_flags(cli_logs):
+    with pytest.raises(SystemExit) as exc:
         cli.BenchmarkRunCLI.main(argv=['example', '--compare-vision', '--vision'])
+    assert exc.value.code == 1
+    assert any('already includes a vision workload' in msg for level, msg in cli_logs if level == 'ERROR')
 
 
 def test_native_override_and_preset(cli_backend):
@@ -76,7 +86,7 @@ def test_native_override_and_preset(cli_backend):
     assert kw['plan_only']
 
 
-def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys):
+def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys, cli_logs):
     suite = tmp_path / 'suite.yaml'
     suite.write_text('schema: infer-stack-benchmark-suite/1\nname: test\nendpoints:\n'
                      '  - profile: example\n    matrix:\n      runtime.max_model_len: [4096, 8192]\n'
@@ -84,8 +94,10 @@ def test_suite_cli_and_offline_commands(tmp_path, cli_backend, capsys):
     assert cli.BenchmarkRunCLI.main(argv=['--suite', str(suite), '--backend', 'compose', '--allowed-gpus', '1']) == 0
     args, kw = cli_backend.captured[0]
     assert len(args[2]) == 2 and kw['skip_incompatible']
-    with pytest.raises(SystemExit, match='defines its endpoints and workload'):
+    with pytest.raises(SystemExit) as exc:
         cli.BenchmarkRunCLI.main(argv=['--suite', str(suite), '--contexts', '2048'])
+    assert exc.value.code == 1
+    assert any('defines its endpoints and workload' in msg for level, msg in cli_logs if level == 'ERROR')
     ledger = tmp_path / 'ledger.jsonl'
     runner.emit(ledger, runner.record_base('run', 'example', {}, {}), kind='endpoint', status='failed')
     dest = tmp_path / 'results.zip'

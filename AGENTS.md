@@ -20,6 +20,10 @@ report`, and `benchmark campaign status` for offline aggregation, and `--resume`
 for retrying incomplete local cases. Start from
 `examples/benchmarks/qwen4-vision-context.yaml`; keep pinned launch recipes and
 preserve observation IDs. Distinguish measured results from untested variants.
+Use the shared `infer_stack._log` logger for operational progress, warnings,
+and failures (configure it at CLI entry points). Do not print pseudo-ERROR
+messages to stdout or stderr. Reserve stdout for results, summaries, artifact
+paths, and machine-readable output; unsuccessful runs must exit nonzero.
 
 
 ## Developer journal

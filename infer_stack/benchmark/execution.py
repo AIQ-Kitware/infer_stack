@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import shlex
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
+from .._log import logger
 from . import bundle, campaign, ledger, report, runner
 
 
@@ -70,7 +70,7 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                                     on_record=publish)
                 planned.append((case, preview, meta, base, event))
             for case, preview, meta, base, event in planned:
-                print(f'Case {case.profile} ({case.case_id[:12]}) {case.endpoint.alias}', flush=True)
+                logger.info('Case {} ({}) {}', case.profile, case.case_id[:12], case.endpoint.alias)
                 old = campaign.resume_records(previous, meta)
                 if old:
                     reused.extend(old)
@@ -78,11 +78,11 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                         publish(row)
                     runner.emit(path, base, kind='case', status='reused',
                                 reused_attempt_id=old[0]['attempt_id'], on_record=publish)
-                    print('  already completed in supplied results; reusing observations', flush=True)
+                    logger.info('Already completed in supplied results; reusing observations')
                     continue
                 if not preview['compatible'] and skip_incompatible:
                     runner.emit(path, base, kind='case', status='skipped', reason=preview['reason'], on_record=publish)
-                    print(f"  Skipped: {preview['reason']}", flush=True)
+                    logger.warning('Skipped {}: {}', case.profile, preview['reason'])
                     continue
                 rows = [event]
                 runner.emit(path, base, kind='case', status='running', on_record=publish)
@@ -111,12 +111,11 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                     if status != 'ok':
                         failures += 1
                         # Only ledger-safe diagnostic summaries here. The runner
-                        # prints private placement details locally at the source.
+                        # logs private placement details locally at the source.
                         reasons = list(dict.fromkeys(r['reason'] for r in rows
                             if r.get('status') in ('failed', 'skipped') and r.get('reason')))
                         detail = '; '.join(reasons) or 'required trials or release did not complete'
-                        print(f'ERROR: benchmark case {case.profile} {status}: {detail}',
-                              file=sys.stderr, flush=True)
+                        logger.error('Benchmark case {} {}: {}', case.profile, status, detail)
                     runner.emit(path, base, kind='case', status=status, on_record=publish)
                 except BaseException as exc:
                     # In particular, release failures must stop the campaign;
@@ -141,7 +140,7 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                     runner.emit(path, runner.record_base(run_id, 'benchmark-campaign', host, {}),
                                 kind='cleanup', status='failed', reason=type(exc).__name__,
                                 on_record=publish)
-                    print('ERROR: benchmark route cleanup incomplete; inspect infer-stack routes', file=sys.stderr, flush=True)
+                    logger.error('Benchmark route cleanup incomplete ({}); inspect infer-stack routes', type(exc).__name__)
             state = 'Finished with failures' if failures else 'Finished'
     except (KeyboardInterrupt, RunCancelled):
         state = 'Interrupted'
@@ -154,15 +153,14 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                 # Failure/skip evidence is durable, but it is not a performance
                 # result. Do not create or overwrite user-selected output paths.
                 failures += 1
-                print('ERROR: benchmark produced no successful inference trials; '
-                      'no performance report or archive written.', file=sys.stderr, flush=True)
+                logger.error('Benchmark produced no successful inference trials; '
+                             'no performance report or archive written.')
                 if records:
-                    print(f'Run {run_id}: diagnostic records remain in {path}. '
-                          f'Use `infer-stack benchmark export --run-id {run_id} {shlex.quote(str(path))}` '
-                          'to export them explicitly.', file=sys.stderr, flush=True)
+                    logger.info('Run {}: diagnostic records remain in {}. '
+                                'Use `infer-stack benchmark export --run-id {} {}` to export them explicitly.',
+                                run_id, path, run_id, shlex.quote(str(path)))
                 else:
-                    print(f'Run {run_id}: no durable records were found in {path}.',
-                          file=sys.stderr, flush=True)
+                    logger.warning('Run {}: no durable records were found in {}.', run_id, path)
             else:
                 partial = state != 'Finished'
                 final = publisher.finish(records, state=state)
@@ -177,10 +175,8 @@ def execute(controller, config, cases, options, image, *, campaign_id, suite_nam
                     exported = bundle.write_archive(archive, records, plan=plan, state=state, run_id=run_id)
                     print(f'{"Partial archive" if partial else "Archive"}: {exported}', flush=True)
                 if partial:
-                    print(f'ERROR: benchmark {state.lower()}; partial measurements retained in {path}.',
-                          file=sys.stderr, flush=True)
+                    logger.error('Benchmark {}; partial measurements retained in {}.', state.lower(), path)
         except Exception as exc:
             failures += 1
-            print(f'ERROR: unable to finish benchmark export ({type(exc).__name__}); ledger remains at {path}',
-                  file=sys.stderr, flush=True)
+            logger.error('Unable to finish benchmark export ({}); ledger remains at {}', type(exc).__name__, path)
     return 1 if failures else 0

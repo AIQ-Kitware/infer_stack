@@ -206,7 +206,7 @@ def test_skipped_context_coverage_and_paired_subset(bench):
 
 
 @pytest.mark.parametrize('capacity', [True, False])
-def test_placement_failure_reports_details_locally(bench, capsys, capacity):
+def test_placement_failure_reports_details_locally(bench, capsys, benchmark_logs, capacity):
     from infer_stack.leasing.backend import PlacementError
 
     detail = 'gpus [1] already in use' if capacity else 'render failure: private-config-value'
@@ -215,8 +215,9 @@ def test_placement_failure_reports_details_locally(bench, capsys, capacity):
 
     bench.controller.acquire = refused
     assert bench.run() == 1
-    output = capsys.readouterr().err
-    assert 'ERROR:' in output
+    output = '\n'.join(msg for level, msg in benchmark_logs if level == 'ERROR')
+    assert detail not in capsys.readouterr().out
+    assert 'refused' in output
     assert detail in output
     assert 'infer-stack leases' in output
     records = ledger.read([bench.path])

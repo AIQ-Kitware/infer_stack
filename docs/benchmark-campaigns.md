@@ -45,11 +45,14 @@ Use `--allowed-gpus` for local selection. For ad-hoc overrides, an explicit
 Placement preview tests an otherwise empty host; resident leases, RAM pressure,
 weight admission checks and server readiness are decided at execution time.
 
-If placement fails, the benchmark prints the ordinary controller admission
+If placement fails, the benchmark logs the ordinary controller admission
 reasons locally, including conflicting GPU holders when available. Inspect
 `infer-stack leases --backend compose` before releasing any existing lease;
-use `infer-stack doctor` for runtime failures. The command prints `ERROR:`
-to stderr and exits nonzero. Failure-only runs keep their diagnostic records
+use `infer-stack doctor` for runtime failures. The command logs at ERROR
+severity through infer-stack's shared stderr logger and exits nonzero.
+On a terminal the ERROR level is red; redirected stderr and `NO_COLOR`
+use plain text. `INFER_STACK_LOG_LEVEL` controls operational verbosity.
+Successful trial summaries, report/ZIP paths and JSON output remain on stdout. Failure-only runs keep their diagnostic records
 in the ledger, not in an automatically generated empty performance report or
 ZIP. The ledger (and any explicit export) retains the failure classification
 but not arbitrary admission error text, which may include private runtime
@@ -136,7 +139,7 @@ from it, not from arbitrary files in the report directory.
   (unless archive export is disabled) and exits zero.
 - A failed/interrupted run with successful measurements retains them in a
   `Partial report:` and `Partial archive:` and exits nonzero.
-- A run with no successful measurements prints an error and the diagnostic
+- A run with no successful measurements logs an error and the diagnostic
   ledger/run ID, exits nonzero, and creates or overwrites neither performance
   report nor ZIP. An explicitly requested diagnostic export remains available
   via `benchmark export --run-id RUN_ID`, including failed and skipped cases.

@@ -6,7 +6,7 @@ import pytest
 from infer_stack.benchmark import ledger, report, runner
 
 
-def test_live_report_after_durable_append(tmp_path, capsys):
+def test_live_report_after_durable_append(tmp_path, capsys, benchmark_logs):
     path = tmp_path / 'ledger.jsonl'
     publisher = report.LiveReport(tmp_path / 'run', 'run')
     assert publisher.start() is None
@@ -37,10 +37,12 @@ def test_live_report_after_durable_append(tmp_path, capsys):
 
     runner.emit(path, base, on_record=publish, kind='trial', status='failed',
                 target_context=8192, phase='exact-prefix', reason='HTTP 500')
-    assert 'failed (HTTP 500)' in capsys.readouterr().out
+    assert 'failed (HTTP 500)' not in capsys.readouterr().out
+    assert any('failed (HTTP 500)' in msg for level, msg in benchmark_logs if level == 'ERROR')
     runner.emit(path, base, on_record=publish, kind='trial', status='skipped',
                 target_context=163840, phase='fresh', reason='headroom')
-    assert 'skipped (headroom)' in capsys.readouterr().out
+    assert 'skipped (headroom)' not in capsys.readouterr().out
+    assert any('skipped (headroom)' in msg for level, msg in benchmark_logs if level == 'WARNING')
     assert '3 trial observations: 1 successful, 1 failed, 1 skipped.' in html.read_text()
     assert len(seen) == 3
     snapshot = path.read_bytes()
@@ -62,7 +64,7 @@ def test_atomic_report_write_preserves_previous_snapshot(tmp_path):
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_report_failure_is_advisory_and_recovers(tmp_path, monkeypatch, capsys):
+def test_report_failure_is_advisory_and_recovers(tmp_path, monkeypatch, benchmark_logs):
     real_write = report.write_report
     publisher = report.LiveReport(tmp_path / 'run', 'run')
     base = runner.record_base('run', 'example', {}, {})
@@ -78,7 +80,8 @@ def test_report_failure_is_advisory_and_recovers(tmp_path, monkeypatch, capsys):
                     target_context=8192, phase='fresh', metrics={'prompt_tokens': 8192})
     assert len(ledger.read([path])) == 2
     assert len(publisher.records) == 2
-    assert capsys.readouterr().err.count('Benchmark report update failed') == 1
+    warnings = [msg for level, msg in benchmark_logs if level == 'WARNING']
+    assert sum('Benchmark report update failed' in msg for msg in warnings) == 1
     monkeypatch.setattr(report, 'write_report', real_write)
     runner.emit(path, base, on_record=publisher.record, kind='release', status='ok')
     html = publisher.directory / 'report.html'

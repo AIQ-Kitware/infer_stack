@@ -4,12 +4,12 @@ from __future__ import annotations
 import datetime
 import hashlib
 import os
-import sys
 import time
 import uuid
 from functools import partial
 
 from .. import __version__
+from .._log import logger
 from . import hardware, ledger, workload
 
 DEFAULT_CONTEXTS = (1024, 8192, 32768, 65536, 131072, 163840)
@@ -24,8 +24,22 @@ def emit(path, base, *, on_record=None, **fields):
     row = {**base, **fields, 'id': uuid.uuid4().hex,
            'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat()}
     ledger.append(path, row)
-    if row.get('kind') == 'trial':
-        print(format_trial(row), flush=True)
+    kind, status = row.get('kind'), row.get('status')
+    if kind == 'trial':
+        if status == 'ok':
+            print(format_trial(row), flush=True)
+        elif status == 'failed':
+            logger.error('{}: {}', row['endpoint'], format_trial(row).strip())
+        else:
+            logger.warning('{}: {}', row['endpoint'], format_trial(row).strip())
+    elif kind == 'endpoint' and status in ('failed', 'skipped'):
+        # Placement has richer local-only diagnostics at the catch site below.
+        if row.get('error_type') != 'PlacementError':
+            log = logger.error if status == 'failed' else logger.warning
+            log('{}: {}: {}', row['endpoint'], status, row.get('reason') or 'no reason recorded')
+    elif kind == 'release' and status == 'failed':
+        logger.error('{}: could not release benchmark lease {}; inspect `infer-stack leases` before retrying',
+                     row['endpoint'], row.get('lease_id'))
     if on_record is not None:
         on_record(row)
     return row
@@ -129,7 +143,7 @@ def _sweep(record, base, *, protocol, base_url, key, model, gpus, max_context,
                       ('extended-prefix', make_prompt(nlines + 16, seed))]
             for phase, content in phases:
                 attempted += 1
-                print(f'  {target:,} target tokens / {phase} ({repeat + 1}/{repeats})', flush=True)
+                logger.info('{:,} target tokens / {} ({}/{})', target, phase, repeat + 1, repeats)
                 host_memory_before = hardware.host_memory_snapshot()
                 with hardware.Sampler(gpus) as sampler:
                     try:
@@ -203,9 +217,9 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         if compare_vision and controller.ledger.active_endpoint_leases(endpoint.alias):
             reason = 'deployment already leased; release the existing lease before benchmarking'
             record(base, kind='endpoint', status='skipped', reason=reason)
-            print(f'  {reason}; see `infer-stack leases` and `infer-stack release --help`', flush=True)
+            logger.info('See `infer-stack leases` and `infer-stack release --help`.')
             return 1
-        print(f'Benchmarking {endpoint.alias}: acquiring', flush=True)
+        logger.info('Benchmarking {}: acquiring', endpoint.alias)
         outcome = controller.acquire('benchmark-' + run_id[:12], [endpoint_request],
                                      ttl_seconds=ttl, wait=True, timeout=float(config.timeout),
                                      interval=2.0, wait_for_placement=False,
@@ -244,7 +258,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         if demand > 1 or competing:
             record(base, kind='endpoint', status='skipped',
                    reason='deployment already leased by another client; release the existing lease before benchmarking')
-            print('  deployment already leased; see `infer-stack leases` and `infer-stack release --help`', flush=True)
+            logger.info('See `infer-stack leases` and `infer-stack release --help`.')
             return 1
         base_url = descriptor.get('base_url')
         if not base_url or not controller.backend.connection_info():
@@ -261,7 +275,7 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                                                        request_timeout, repeats, mode_image)}
             if compare_vision:
                 sweep_base['vision_mode'] = mode
-                print(f'  Workload: {mode}', flush=True)
+                logger.info('Workload: {}', mode)
             try:
                 failures += _sweep(
                     record, sweep_base, protocol=endpoint.protocol, base_url=base_url,
@@ -274,7 +288,6 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
                 # Keep a failed calibration distinct from a successful sweep.
                 # For comparisons, the other modality may still be measurable.
                 record(sweep_base, kind='endpoint', status='failed', reason=_reason(exc))
-                print(f'  failed: {_reason(exc)}', flush=True)
                 failures += 1
         return failures
     except PlacementError as exc:
@@ -287,20 +300,17 @@ def benchmark_endpoint(controller, endpoint, config, path, run_id, host, *, desc
         record(base, kind='endpoint', status='failed', reason=reason,
                error_type='PlacementError', placement_capacity=exc.capacity,
                acquire_seconds=time.monotonic() - started)
-        print(f'ERROR: {reason}', file=sys.stderr, flush=True)
-        for detail in exc.reasons or ['could not place: ' + ', '.join(exc.deployment_ids)]:
-            print(f'    {detail}', file=sys.stderr, flush=True)
-        print('  No benchmark lease kept. See `infer-stack leases` and `infer-stack doctor`.',
-              file=sys.stderr, flush=True)
+        details = exc.reasons or ['could not place: ' + ', '.join(exc.deployment_ids)]
+        logger.error('{}: {}\n    {}\n    No benchmark lease kept. See `infer-stack leases` and `infer-stack doctor`.',
+                     endpoint.alias, reason, '\n    '.join(details))
         return failures + 1
     except Exception as exc:
         record(base, kind='endpoint', status='failed', reason=_reason(exc),
              acquire_seconds=time.monotonic() - started)
-        print(f'  failed: {_reason(exc)}', flush=True)
         return failures + 1
     finally:
         if outcome is not None and not outcome.released_on_timeout:
-            print(f'  releasing {outcome.lease.id}', flush=True)
+            logger.info('Releasing benchmark lease {}', outcome.lease.id)
             try:
                 released = controller.release_leases([outcome.lease.id], evict=True)
                 if released.reconcile and released.reconcile.publication_pending:

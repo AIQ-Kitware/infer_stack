@@ -69,10 +69,14 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
         import os
         import yaml
 
+        from .._log import configure_logging
+
         config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
         _apply_path_overrides(config)
         if server_url(config):
-            raise SystemExit('benchmark run: execute on the local Compose inference host, not a remote control client')
+            logger.error('Benchmark run: execute on the local Compose inference host, not a remote control client')
+            raise SystemExit(1)
         try:
             if config.compare_vision and config.vision:
                 raise ValueError('--compare-vision already includes a vision workload; omit --vision')
@@ -174,7 +178,8 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
             if archive is not None and any(archive.resolve() == Path(p).expanduser().resolve() for p in config.resume):
                 raise ValueError('archive must not overwrite a resume input')
         except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError) as exc:
-            raise SystemExit(f'benchmark run: {exc}') from None
+            logger.error('Benchmark run: {}', exc)
+            raise SystemExit(1) from None
         result = execution.execute(
             controller, config, cases, options, image, campaign_id=campaign_id, suite_name=suite_name,
             scope_id=scope_id, devices=devices, inventory=inventory, host=host, path=path,
@@ -182,7 +187,7 @@ class BenchmarkRunCLI(_LeasingCommonMixin):
             descriptor_for=_descriptor_for, allowed_gpus=allowed, skip_display=skip_display,
             skip_incompatible=skip_incompatible, plan_only=config.plan_only)
         # Explicitly terminate on operational failure, independent of modal
-        # dispatch's return-value handling. Execution has printed diagnostics.
+        # dispatch's return-value handling. Execution has logged diagnostics.
         if result:
             raise SystemExit(result)
         return 0
@@ -199,7 +204,10 @@ class BenchmarkReportCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         from ..benchmark import bundle, report
+        from .._log import configure_logging
+
         config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
         _apply_path_overrides(config)
         paths = [Path(p).expanduser() for p in config.files] or [_default_results()]
         destination = Path(config.output).expanduser() if config.output else _default_results().parent / 'reports' / 'combined'
@@ -209,7 +217,8 @@ class BenchmarkReportCLI(_PathOverridesMixin):
                 records = [r for r in records if r['run_id'] == config.run_id]
             print(f'Report: {report.write_report(records, destination)} ({len(records)} unique observations)')
         except (OSError, ValueError, KeyError) as exc:
-            raise SystemExit(f'benchmark report: {exc}') from None
+            logger.error('Benchmark report: {}', exc)
+            raise SystemExit(1) from None
         return 0
 
 
@@ -223,7 +232,10 @@ class BenchmarkExportCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         from ..benchmark import bundle
+        from .._log import configure_logging
+
         config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
         _apply_path_overrides(config)
         paths = [Path(p).expanduser() for p in config.files] or [_default_results()]
         destination = Path(config.output).expanduser() if config.output else _default_results().parent / 'exports' / (uuid.uuid4().hex + '.zip')
@@ -237,7 +249,8 @@ class BenchmarkExportCLI(_PathOverridesMixin):
                 raise ValueError('no matching observations')
             print(f'Archive: {bundle.write_archive(destination, records, run_id=config.run_id)}')
         except (OSError, ValueError, KeyError) as exc:
-            raise SystemExit(f'benchmark export: {exc}') from None
+            logger.error('Benchmark export: {}', exc)
+            raise SystemExit(1) from None
         return 0
 
 
@@ -251,7 +264,10 @@ class BenchmarkCampaignStatusCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         from ..benchmark import bundle, campaign
+        from .._log import configure_logging
+
         config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
         _apply_path_overrides(config)
         try:
             records = bundle.read_records(config.files or [_default_results()])
@@ -270,7 +286,8 @@ class BenchmarkCampaignStatusCLI(_PathOverridesMixin):
                           + json.dumps(row['overrides'], sort_keys=True))
                 print(f'{len(rows)} case/host/GPU-scope entries; hosts without submitted plans are not inferred.')
         except (OSError, ValueError, KeyError) as exc:
-            raise SystemExit(f'benchmark campaign status: {exc}') from None
+            logger.error('Benchmark campaign status: {}', exc)
+            raise SystemExit(1) from None
         return 0
 
 

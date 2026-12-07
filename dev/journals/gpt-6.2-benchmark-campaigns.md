@@ -77,3 +77,24 @@ all-skipped plans retain durable coverage in the ledger for explicit export.
 Partial measured runs retain their outputs, labeled partial, and exit nonzero.
 Never evict existing leases automatically or overwrite previous result paths
 on a zero-measurement run. Live reports are delayed until the first success.
+
+
+## 2026-12-07 14:06:00 -0500
+
+Model: GPT-6.2. The operator wants the existing logging system, not a
+hand-written ERROR prefix. The previous failure-semantics patch correctly
+changed artifact and exit behavior but bypassed the severity-aware logger.
+Route benchmark progress, failed/skipped trial and endpoint diagnostics,
+placement refusal details, cleanup/export failures, and report update warnings
+through `infer_stack._log`. Configure that logger at benchmark CLI entry
+points (including offline commands), not at library import. Leave successful
+measurements, result paths, and structured output on stdout. Keep the existing
+terminal formatter, `NO_COLOR`, log-level controls, and the distinction between
+local placement details and the sanitized durable ledger. No changes to
+placement, lease ownership, or failure artifact semantics are needed.
+
+Regression tests assert actual Loguru record levels and stdout separation;
+subprocess tests exercise the real terminal sink for red ERROR labels, plain
+redirected output, and NO_COLOR. 47 focused tests passed; the CLI-dependent
+module was skipped because kwconf is unavailable. Used the existing temporary
+ubelt appdir shim for offline testing. Live CLI/GPU execution remains to verify.

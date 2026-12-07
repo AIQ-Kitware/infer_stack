@@ -249,12 +249,16 @@ successful measured trial it announces the live report and writes `report.html`,
 subsequent durable ledger observation. Open the HTML in a browser while the
 sweep is running; it refreshes every ten seconds until the final report is
 published. Failed acquisition or any other run with no successful trials
-exits nonzero, prints an error to stderr, and writes no automatic report or ZIP.
+exits nonzero, logs at ERROR severity to stderr, and writes no automatic report or ZIP.
 Its diagnostic observations remain in the ledger. Partial measurements are
 retained and labeled partial, but an incomplete failed run still exits nonzero. The terminal prints the reported prompt and output
 token counts, TTFT, estimated streamed and end-to-end generation rates, cached
-tokens (if available), and elapsed time after each request. Failed and skipped
-trials are also printed. No metrics are fabricated for missing API usage.
+tokens (if available), and elapsed time after each successful request. Failed
+trials use ERROR logs, skipped trials use WARNING logs, and acquisition,
+workload and release progress use INFO logs. These share the normal infer-stack
+stderr logger (`INFER_STACK_LOG_LEVEL`, terminal color, `NO_COLOR`); successful
+measurements and artifact paths remain on stdout. No metrics are fabricated for
+missing API usage.
 
 Reports are replaced atomically per file. They are derived snapshots, not a
 second source of truth. A failed live report update warns without aborting the
