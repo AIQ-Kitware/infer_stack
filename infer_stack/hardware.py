@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import subprocess
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 
@@ -73,6 +74,35 @@ def simulate_inventory(spec: str) -> dict[str, Any]:
     return {'gpu_count': len(gpus), 'gpus': gpus}
 
 
+def host_memory_snapshot(path: str | Path = '/proc/meminfo') -> dict[str, int]:
+    """Best-effort Linux memory-pressure facts, in KiB, not a reservation.
+
+    MemAvailable estimates what can be allocated without swapping; MemFree
+    alone ignores reclaimable file cache. Missing values stay unknown.
+    """
+    names = {
+        'MemTotal': 'total_kib', 'MemAvailable': 'available_kib',
+        'Shmem': 'shared_kib', 'Cached': 'cached_kib',
+        'SwapTotal': 'swap_total_kib', 'SwapFree': 'swap_free_kib',
+    }
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return {}
+    result = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(':')
+        fields = value.split()
+        if key in names and len(fields) == 2 and fields[1] == 'kB':
+            try:
+                amount = int(fields[0])
+            except ValueError:
+                continue
+            if amount >= 0:
+                result[names[key]] = amount
+    return result
+
+
 def detect_inventory() -> dict[str, Any]:
     query = _run(
         [
@@ -127,6 +157,7 @@ def detect_inventory() -> dict[str, Any]:
     return {
         'gpu_count': len(gpus),
         'gpus': gpus,
+        'host_memory': host_memory_snapshot(),
     }
 
 

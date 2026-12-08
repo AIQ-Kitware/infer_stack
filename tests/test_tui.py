@@ -60,6 +60,15 @@ def _run(scenario):
     asyncio.run(scenario())
 
 
+def test_tui_chat_preserves_textual_message_pump_context():
+    """A private helper collision must fail before any app starts mounting."""
+    from textual.message_pump import MessagePump
+    from infer_stack.tui_chat import ChatPane
+
+    assert ChatPane._context is MessagePump._context
+    assert ChatPane()._context_limit() is None
+
+
 def test_tui_panes_list_catalog_leases_and_deployments():
     from textual.widgets import DataTable
 
@@ -718,27 +727,103 @@ def test_tui_add_endpoint_writes_advanced_params(tmp_path):
     assert on_disk['endpoints']['big']['runtime']['tensor_parallel_size'] == 2
 
 
-def test_tui_edit_blocked_while_served(tmp_path):
+@pytest.mark.parametrize('shared', [False, True])
+def test_tui_edit_is_read_only_while_served(tmp_path, monkeypatch, shared):
     import yaml
-    from textual.widgets import DataTable
+    from textual.widgets import Button, DataTable, Input, Select, Static
 
-    from infer_stack.tui import InferStackTUI
+    from infer_stack.leasing import Catalog
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
 
-    controller, catalog = _ctx()
+    controller, _ = _ctx()
+    entry = {'engine': 'vllm', 'model': 'qc', 'served_name': 'shared',
+             'runtime': {'max_model_len': 131072, 'env': {'MODE': 'long'},
+                         'mounts': {'/models': 'cache'}}}
+    raw = {**CATALOG, 'endpoints': {'qwen-coder': entry, 'qwen-fast': dict(entry)}}
+    catalog = Catalog.from_dict(raw)
     catalog_path = tmp_path / 'catalog.yaml'
-    catalog_path.write_text(yaml.safe_dump(CATALOG))
-    controller.acquire('me', catalog.resolve_names(['qwen-coder']))  # serve it
+    catalog_path.write_text(yaml.safe_dump(raw))
+    before = catalog_path.read_bytes()
+    ledger = controller.ledger
+    lease = ledger.acquire('me', catalog.resolve_requests(['qwen-coder'])).lease
+    if shared:
+        other = ledger.acquire('other', catalog.resolve_requests(['qwen-fast'])).lease
+        assert lease.deployment_ids == other.deployment_ids
+        ledger.release(lease.id)
+        lease = other
+    assert ledger.active_endpoint_leases('qwen-coder')
+    monkeypatch.setattr('infer_stack.hardware.detect_inventory', lambda: {'gpus': []})
 
     async def scenario():
         app = InferStackTUI(controller, catalog, interval=999,
                             proc_factory=lambda svc: None,
                             catalog_path=str(catalog_path))
-        async with app.run_test() as pilot:
+        async with app.run_test(size=(100, 40)) as pilot:
             await pilot.pause()
-            app.query_one('#endpoints', DataTable).move_cursor(row=0)  # qwen-coder
+            app.query_one('#endpoints', DataTable).move_cursor(row=0)
             app.action_edit_endpoint()
+            await app.workers.wait_for_complete()
             await pilot.pause()
-            assert 'served' in str(app.query_one('#status').render())
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            assert 'release it before editing' in str(screen.query_one('#endpoint-read-only', Static).render())
+            assert screen.query_one('#e-mml', Input).value == '131072'
+            assert all(widget.disabled for widget in screen.query(Input))
+            assert all(widget.disabled for widget in screen.query(Select))
+            assert screen.query_one('#ok', Button).disabled
+            detail = str(screen.query_one('#endpoint-catalog-yaml', Static).render())
+            assert 'MODE: long' in detail and 'mounts:' in detail
+            # Even a synthetic Save event cannot submit the read-only form.
+            screen.on_button_pressed(Button.Pressed(screen.query_one('#ok', Button)))
+            assert app.screen is screen
+            assert catalog_path.read_bytes() == before
+            await pilot.click('#cancel')
+            await pilot.pause()
+            ledger.release(lease.id)
+            app.action_edit_endpoint()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            assert not screen.query_one('#e-mml', Input).disabled
+            assert not screen.query_one('#ok', Button).disabled
+            assert catalog_path.read_bytes() == before
+
+    _run(scenario)
+
+
+def test_tui_endpoint_save_rechecks_lease(tmp_path):
+    import yaml
+    from textual.widgets import Input
+
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
+
+    controller, catalog = _ctx()
+    catalog_path = tmp_path / 'catalog.yaml'
+    catalog_path.write_text(yaml.safe_dump(CATALOG))
+    before = catalog_path.read_bytes()
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            catalog_path=str(catalog_path))
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            app._show_endpoint_editor('qwen-coder', CATALOG['endpoints']['qwen-coder'], {'gpus': []})
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, _AddEndpointScreen)
+            screen.query_one('#e-mml', Input).value = '131072'
+            # An acquisition from another client after the form was opened.
+            lease = controller.ledger.acquire('other', catalog.resolve_requests(['qwen-coder'])).lease
+            notices = []
+            app.notify = lambda message, **kw: notices.append(message)
+            await pilot.click('#ok')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert any('release it before editing' in msg for msg in notices)
+            assert catalog_path.read_bytes() == before
+            assert lease.id in [le.id for le in controller.ledger.active_endpoint_leases('qwen-coder')]
 
     _run(scenario)
 
@@ -2062,7 +2147,7 @@ def test_tui_header_shows_the_running_version():
 
 
 def test_tui_refusals_pop_up_instead_of_doing_nothing():
-    """`Edit` on an actively served endpoint must say so in a popup.
+    """`Remove` on an actively served endpoint must say so in a popup.
 
     This is the case that looked like a dead button: the refusal was a status
     line only, and the next refresh tick wiped it.
@@ -2081,11 +2166,11 @@ def test_tui_refusals_pop_up_instead_of_doing_nothing():
                             proc_factory=lambda svc: None)
         async with app.run_test() as pilot:
             await pilot.pause()
-            app.catalog_path = Path('catalog.yaml')     # editing is otherwise refused earlier
+            app.catalog_path = Path('catalog.yaml')     # removal is otherwise refused earlier
             notifications = []
             app.notify = lambda message, **kw: notifications.append((message, kw))
             app.query_one('#endpoints').focus()
-            app.action_edit_endpoint()
+            app.action_remove_endpoint()
             for _ in range(5):                    # survives refresh ticks
                 await pilot.pause()
             seen['notifications'] = notifications
@@ -2095,7 +2180,7 @@ def test_tui_refusals_pop_up_instead_of_doing_nothing():
     _run(scenario)
     assert seen['notifications'], 'a refused action must raise a popup'
     message, kwargs = seen['notifications'][0]
-    assert 'actively served' in message and 'release it before editing' in message
+    assert 'actively served' in message and 'release it before removing' in message
     assert kwargs.get('severity') == 'warning'
     assert 'actively served' in seen['status']    # and the status line keeps it
     assert 'warn: ' in seen['applog'] and 'actively served' in seen['applog']
@@ -2524,3 +2609,175 @@ def test_tui_browse_import_unfitting_profile_and_edit_placement(tmp_path, monkey
     assert raw['endpoints'][name]['runtime']['tensor_parallel_size'] == 2
     leases, _ = controller.ledger.status()
     assert not leases
+
+
+def test_tui_chat_multi_turn_metadata_model_switch_and_reset():
+    """Chat shares ready aliases, not history, and sends only completed turns."""
+    import json
+
+    httpx = pytest.importorskip('httpx')
+    from textual.widgets import Select, TabbedContent
+    from infer_stack.tui import InferStackTUI
+    from infer_stack.tui_chat import ChatInput, ChatPane
+
+    controller, catalog = _ctx()
+    _front(controller.backend)
+    requests = []
+
+    def serve(request):
+        if request.url.path == '/model/info':
+            return httpx.Response(200, json={'data': [
+                {'model_name': 'qwen-coder', 'model_info': {
+                    'supports_reasoning': True,
+                    'reasoning_effort_levels': ['none', 'high'],
+                    'max_input_tokens': 131072}},
+                {'model_name': 'qwen-fast', 'model_info': {}},
+            ]})
+        body = json.loads(request.content)
+        requests.append(body)
+        assert request.url.path == '/v1/chat/completions'
+        assert request.headers['authorization'] == 'Bearer sk-test'
+        events = [
+            {'choices': [{'delta': {'reasoning_content': 'reasoning'}}]},
+            {'choices': [{'delta': {'content': 'answer **markdown**'}}]},
+            {'choices': [{'delta': {}, 'finish_reason': 'stop'}]},
+            {'choices': [], 'usage': {'prompt_tokens': 9, 'completion_tokens': 4}},
+        ]
+        return httpx.Response(200, text=''.join('data: ' + json.dumps(e) + '\n\n' for e in events) + 'data: [DONE]\n\n')
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            chat_transport=httpx.MockTransport(serve))
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            app.query_one('#top', TabbedContent).active = 'tab-chat'
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            app._sync_api_models(['qwen-coder', 'qwen-fast'])
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            chat = app.query_one(ChatPane)
+            assert chat.model == 'qwen-coder'
+            assert chat._efforts() == ('none', 'high')
+            effort = chat.query_one('#chat-effort', Select)
+            effort.value = 'high'
+            await pilot.pause()
+            composer = chat.query_one(ChatInput)
+            composer.focus()
+            composer.load_text('first')
+            composer.move_cursor((0, 5))
+            await pilot.press('enter', 'l', 'i', 'n', 'e', 'space', 't', 'w', 'o')
+            assert composer.text == 'first\nline two'
+            assert not requests  # Enter edits, never submits.
+            await pilot.press('ctrl+s')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert chat.sessions['qwen-coder'].turns[-1].status == 'complete'
+            assert chat.sessions['qwen-coder'].turns[-1].reasoning == 'reasoning'
+            assert composer.has_focus
+            composer.load_text('follow up')
+            await pilot.press('f2')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert requests[-1]['messages'] == [
+                {'role': 'user', 'content': 'first\nline two'},
+                {'role': 'assistant', 'content': 'answer **markdown**'},
+                {'role': 'user', 'content': 'follow up'},
+            ]
+            assert requests[-1]['reasoning_effort'] == 'high'
+            model = chat.query_one('#chat-model', Select)
+            model.value = 'qwen-fast'
+            await pilot.pause()
+            assert chat.model == 'qwen-fast'
+            assert not chat.sessions['qwen-fast'].turns
+            assert chat.query_one('#chat-effort', Select).disabled
+            model.value = 'qwen-coder'
+            await pilot.pause()
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+            assert chat.query_one('#chat-effort', Select).value == 'high'
+            chat.send(retry=True)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+            assert requests[-1]['messages'] == requests[-2]['messages']
+            chat.new_chat()
+            await pilot.pause()
+            assert chat.sessions['qwen-coder'].turns == []
+            assert len(requests) == 3
+
+    _run(scenario)
+
+
+def test_tui_chat_stop_keeps_partial_but_does_not_replay_it():
+    import json
+
+    httpx = pytest.importorskip('httpx')
+    from textual.widgets import Button, TabbedContent
+    from infer_stack.tui import InferStackTUI
+    from infer_stack.tui_chat import ChatInput, ChatPane
+
+    controller, catalog = _ctx()
+    _front(controller.backend)
+    requests = []
+
+    async def scenario():
+        waiting = asyncio.Event()
+        closed = asyncio.Event()
+
+        class Slow(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+                waiting.set()
+                await asyncio.Event().wait()
+
+            async def aclose(self):
+                closed.set()
+
+        def serve(request):
+            if request.url.path == '/model/info':
+                return httpx.Response(200, json={'data': []})
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return httpx.Response(200, stream=Slow())
+            return httpx.Response(200, text='data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\n')
+
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None,
+                            chat_transport=httpx.MockTransport(serve))
+        async with app.run_test(size=(100, 35)) as pilot:
+            await pilot.pause()
+            app.query_one('#top', TabbedContent).active = 'tab-chat'
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            app._sync_api_models(['qwen-coder'])
+            await pilot.pause()
+            chat = app.query_one(ChatPane)
+            composer = chat.query_one(ChatInput)
+            composer.load_text('cancel this')
+            chat.send()
+            await asyncio.wait_for(waiting.wait(), 5)
+            assert chat.query_one('#chat-send', Button).disabled
+            assert not composer.disabled
+            composer.focus()
+            composer.load_text('new prompt')
+            await pilot.press('ctrl+s')
+            assert len(requests) == 1  # A draft is not a concurrent request.
+            chat.stop()
+            await asyncio.wait_for(closed.wait(), 5)
+            await pilot.pause()
+            turn = chat.sessions['qwen-coder'].turns[-1]
+            assert turn.status == 'stopped' and turn.answer == 'partial'
+            assert not chat.query_one('#chat-send', Button).disabled
+            assert composer.text == 'new prompt'
+            await pilot.press('ctrl+enter')
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert requests[-1]['messages'] == [{'role': 'user', 'content': 'new prompt'}]
+            # A released endpoint retains its transcript but refuses new sends.
+            app._sync_api_models([])
+            await pilot.pause()
+            assert chat.query_one('#chat-send', Button).disabled
+            assert len(chat.sessions['qwen-coder'].turns) == 2
+
+    _run(scenario)

@@ -30,6 +30,62 @@ the affected stack is quiescent. `infer-stack config publish` is an advanced
 pre-seeding/preview tool for multi-catalog operators, not a required fourth
 step. See [ADR 0001](adr/0001-user-config-is-authoritative.md).
 
+### Select a LiteLLM gateway version
+
+Use a full image reference rather than editing infer-stack's bundled pin.
+The setting is optional, applies to the managed Compose or KubeAI gateway
+(on the host or in the cluster), and is preserved by `config init` unless
+`--fresh` is requested. It does not affect model-engine images.
+
+```bash
+infer-stack config set litellm_image ghcr.io/berriai/litellm:v1.108.26
+infer-stack config status
+infer-stack config apply
+```
+
+`config status` compares the configured image (including the bundled default)
+with the effective recovery profile, identifies any pending publication and
+reports other deferred render settings. Add `--json` for scripts. The
+ordinary `config get` still prints only the persisted setting.
+
+`config apply` explicitly adopts **only** the new gateway image, shows the
+normal render diff, and uses the existing selective apply path. It retains
+leases, allocations, catalog unions, routes, keys and healthy model containers.
+It does not evict models or adopt unrelated settings. Normal reconciliation
+can still repair pre-existing runtime drift. The gateway restarts, so stop
+sending requests during this change. With active leases, explicitly permit
+that interruption with `infer-stack config apply --force` (no need to release
+leases). Use `--yes` to approve the diff noninteractively and `--no-wait` to
+skip the post-apply gateway authentication check. The normal backend handles
+image pulls. A separate `docker pull` in advance is optional on Compose.
+
+Without an existing profile, the next acquire or `stack up` adopts settings
+normally. Other global settings still require quiescence; a normal acquire
+then adopts them while retaining the published catalog union. Ordinary
+`infer-stack apply` reconciles the existing profile, not newly configured
+settings. Backend/cluster/placement changes are not gateway image upgrades.
+The advanced `config publish` is still available for explicit catalog seeding.
+
+On a Compose host, verify the running image (the effective profile is desired
+configuration, not a health or runtime-image observation):
+
+```bash
+docker ps --filter label=com.docker.compose.service=litellm \
+    --format '{{.Names}} {{.Image}}'
+```
+
+To restore the bundled pin, use `infer-stack config set litellm_image null`
+and `infer-stack config apply` (add `--force` if needed). To restore an earlier
+custom image, set its explicit reference instead. If an upgrade left a pending
+publication, `infer-stack apply` retries it; to recover with a different image,
+set that image and run `infer-stack config apply --replace-pending` (add
+`--force` for active leases). This re-approves the entire pending render,
+including any other staged changes, rather than discarding those changes.
+
+Back up the LiteLLM database before changing versions in dynamic-routing mode:
+an older image may be incompatible with migrations performed by a newer one.
+Prefer explicit version tags or digests to mutable tags for reproducibility.
+
 ### Run a command with a lease
 
 ```bash

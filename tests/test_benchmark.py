@@ -118,20 +118,32 @@ def test_lease_cleanup_and_serial_order(tmp_path, monkeypatch):
         return {'base_url': 'http://localhost/v1', 'endpoints': {lease.id: lease.id}, 'serving_provenance': {lease.id: {'digest': lease.id}}}
     monkeypatch.setattr(hardware, 'gpu_facts', lambda *a: [])
     monkeypatch.setattr(hardware, 'image_facts', lambda *a: {})
+    memory = iter(range(100, 200))
+    monkeypatch.setattr(hardware, 'host_memory_snapshot',
+                        lambda: {'available_kib': next(memory)})
     def request(url, key, model, text, **kwargs):
         if kwargs['max_tokens'] != 1 and model == 'a':
             raise RuntimeError('HTTP 500')
         return {'prompt_tokens': 25 * len(text.splitlines()), 'completion_tokens': 1}
     path = tmp_path / 'ledger.jsonl'
     publisher = report.LiveReport(tmp_path / 'report', 'run')
-    live_path = publisher.start()
+    assert publisher.start() is None
+    live_path = publisher.directory / 'report.html'
     for name in ('a', 'b'):
         endpoint = NS(alias=name, managed=True, protocol='chat', to_request=lambda: NS(endpoint=name, spec={'runtime': {'max_model_len': 8192}}))
         runner.benchmark_endpoint(Controller(), endpoint, NS(timeout=10), path, 'run', {}, descriptor_for=descriptor, contexts=[1024], request_fn=request, on_record=publisher.record)
-        # No need to wait for the second endpoint to inspect this one's data.
-        assert 'trial observations' in live_path.read_text()
+        # A failed endpoint cannot create an empty performance report.
+        if name == 'a':
+            assert not live_path.exists()
+        else:
+            assert 'trial observations' in live_path.read_text()
         assert len(publisher.records) == len(ledger.read([path]))
     assert calls == [('acquire', 'a'), ('release', 'a', True), ('acquire', 'b'), ('release', 'b', True)]
     got = ledger.read([path])
     assert [r['status'] for r in got if r['kind'] == 'trial'] == ['failed', 'ok', 'ok', 'ok']
     assert '4 trial observations: 3 successful, 1 failed' in live_path.read_text()
+    for row in (r for r in got if r['kind'] == 'trial'):
+        stamps = [row[k]['available_kib'] for k in (
+            'host_memory_before_acquire', 'host_memory_after_acquire',
+            'host_memory_before_trial', 'host_memory_after_trial')]
+        assert stamps == sorted(set(stamps))

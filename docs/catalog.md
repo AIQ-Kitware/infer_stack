@@ -13,9 +13,9 @@ sections:
 
 * `models`: weight sources (`hf://org/name`, with optional `revision`,
   `quantization`, `dtype`);
-* `endpoints`: served API names. Each picks an `engine` (`vllm` or `ollama`),
+* `endpoints`: served API names. Each picks an `engine` (`vllm`, `llama.cpp`, or `ollama`),
   a `model` (a `models` key, or an Ollama tag), and optionally `runtime`
-  (vLLM settings), `protocol`, `placement`, `sharing` and `reclaim`;
+  (launch settings), `protocol`, `placement`, `sharing` and `reclaim`;
 * `runtime_hosts`: Ollama daemons, each with its GPUs and daemon settings;
 * `bundles`: named lists of endpoints to acquire together.
 
@@ -81,6 +81,73 @@ The named stack profiles of earlier releases (`setup`, `switch`,
 `--profile`) are gone; see
 [docs/stack-graph-profiles.md](stack-graph-profiles.md).
 
+## Add an endpoint from YAML
+
+Use the existing catalog model (or register it first with `catalog model add`).
+The YAML describes a complete endpoint, not a patch to an existing endpoint.
+It accepts all endpoint fields, including nested runtime settings, placement,
+sharing, and external routes.
+
+```bash
+infer-stack catalog endpoint add chat --yaml - <<'YAML'
+engine: vllm
+model: smol135
+runtime:
+  max_model_len: 8192
+  env:
+    SOME_SETTING: 'on'
+placement:
+  min_vram_gib: 8
+reclaim:
+  policy: stop
+YAML
+
+# The same command also accepts inline YAML or a file.
+infer-stack catalog endpoint add chat-small --yaml '{engine: vllm, model: smol135}'
+infer-stack catalog endpoint add chat-custom --yaml-file endpoint.yaml
+```
+
+Use distinct aliases for distinct experiments. Re-registering an identical
+entry does not rewrite the catalog; a different existing entry is refused
+unless `--force` is given. `--force` replaces the entire endpoint, and
+`--dry-run` previews the validated catalog without writing. Do not combine
+YAML input with endpoint-building flags such as `--model` or `--runtime`.
+Use `catalog endpoint edit` to change selected fields on a live catalog.
+
+If the YAML is a single alias-to-endpoint mapping, omit the positional name.
+This makes the output of `catalog endpoint show NAME` reusable directly:
+
+```bash
+infer-stack catalog endpoint show chat > chat.yaml
+infer-stack catalog endpoint add --yaml-file chat.yaml
+# Equivalent with stdin:
+infer-stack catalog endpoint add --yaml - < chat.yaml
+```
+
+The referenced model/host must already be registered in the destination
+catalog. The command uses the same catalog validation and atomic writer as
+other add commands.
+
+## Edit an endpoint
+
+Run on the serving host:
+
+```bash
+infer-stack catalog endpoint edit chat --max-model-len 131072
+infer-stack catalog endpoint edit chat --set runtime.env.MODE=long
+```
+
+The editor merges the specified fields and validates the resulting catalog.
+It checks the local lease ledger before writing. If an active lease protects
+the endpoint or a shared deployment serving it, the command prints the
+corresponding `infer-stack release LEASE_ID --evict` commands. Use
+`--dry-run` to preview the YAML. Acquire the endpoint again to use the edit.
+
+In the TUI, **Edit** opens an actively leased endpoint in read-only mode.
+You can scroll through its settings, including the complete catalog YAML,
+but cannot change or save them until you release the protecting leases and
+reopen Edit. This also applies to aliases that share a leased deployment.
+
 ## Constraining placement to specific GPUs
 
 ```bash
@@ -128,8 +195,10 @@ sends chat requests, which a base model cannot answer.
 
 Some images use their own launcher (including native engines without vLLM)
 and are configured through environment variables rather than `vllm serve` flags.
-Compose supports these OpenAI-compatible launchers under `engine: vllm` via
-the endpoint's `runtime`:
+Compose supports OpenAI-compatible launchers through the endpoint’s
+`runtime`. Use `engine: llama.cpp` for a llama.cpp server, with its
+`runtime.image` and `runtime.command`. Use `engine: vllm` for a vLLM
+server, including wrappers such as this launcher:
 
 ```yaml
 runtime:
@@ -207,6 +276,51 @@ Declare actual supported per-request effort levels with
 model supports those values). This lets LiteLLM forward `reasoning_effort` for
 custom aliases. Preserve the declaration when recreating an endpoint. For
 HyperQwen and pi, see [reasoning-effort.md](reasoning-effort.md).
+
+## Advertise a client completion budget
+
+For managed OpenAI-compatible endpoints (vLLM and llama.cpp), an optional
+**endpoint-level** `max_output_tokens` advertises a maximum completion allowance
+through LiteLLM's `model_info`. It is distinct from the runtime's context size:
+
+```yaml
+endpoints:
+  qwen-long:
+    engine: llama.cpp
+    model: qwen
+    max_output_tokens: 32768
+    runtime:
+      max_model_len: 262144
+      # Existing launcher settings stay here.
+```
+
+Use a positive integer no larger than the endpoint's effective context window.
+Omit the field, or set it to `null`, to leave output metadata unspecified.
+Existing catalogs remain unchanged. The setting is per public alias, including
+aliases sharing one backing deployment. It survives the deployment and route
+registry paths and does not change launch commands, capacity, compatibility
+keys, reasoning effort, or LiteLLM request defaults. The prompt and the actual
+server's generation policy can still reduce available output; this is client
+metadata, not an enforced request limit or a separate reasoning-token budget.
+It is not supported on Ollama or external endpoints.
+
+```bash
+infer-stack catalog endpoint edit qwen-long --max-output-tokens 32768 --dry-run
+infer-stack catalog endpoint edit qwen-long --max-output-tokens 32768
+infer-stack routes seed ~/.config/infer_stack/catalog.yaml --replace
+infer-stack routes list --json
+```
+
+Use the actual catalog path (`infer-stack paths`). The existing edit and
+publication lease/residency guards still apply; perform the update at a safe
+maintenance boundary. If a resident endpoint pins the old definition, follow
+infer-stack's release/eviction guidance rather than bypassing the guard. The
+next normal acquisition can also publish the updated definition. A static
+LiteLLM gateway may be recreated for a catalog change, so do not publish in
+the middle of generation. Do not edit generated `litellm_config.yaml` for a
+permanent change. After publication, refresh the client model list and verify
+its reported output budget (e.g. Pi's `--list-models`). To clear the override,
+use `catalog endpoint edit NAME --set max_output_tokens=null` and republish.
 
 ## Inspect an endpoint's serving identity
 

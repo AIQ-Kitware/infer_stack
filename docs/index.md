@@ -21,13 +21,21 @@ remains the complete flag reference.
 | Guide | Use it when… |
 | --- | --- |
 | [Catalog and custom endpoints](catalog.md) | Declaring models, endpoints, hosts, external services, placement and launchers |
+| [Terminal chat](tui-chat.md) | Interactive multi-turn chat with an acquired model, reasoning and usage statistics |
 | [Operations](operations.md) | Managing leases, running jobs, viewing logs, locating state and debugging |
 | [Compose](compose.md) | Setting up local inference, UI, API, proxy and persistent storage |
+| [Vision endpoints](vision.md) | Enabling a projector, testing image recognition and benchmarking image workloads |
 | [Benchmarking](benchmark.md) | Measuring latency, throughput and cache reuse; combining ledgers across machines |
+| [Portable benchmark campaigns](benchmark-campaigns.md) | Native endpoint overrides, YAML matrices, result ZIPs, resume and multi-host coverage |
 | [LiteLLM gateway routing](litellm-gateway-routing.md) | Configuring static/dynamic routes and upstream connectivity |
 | [Persistent caches and warm restarts](persistent-caches-and-warm-restarts.md) | Understanding disk cache versus GPU residency |
 | [Reasoning effort](reasoning-effort.md) | Configuring reasoning controls for HyperQwen and pi |
 | [Slurm compatibility](slurm-compatibility.md) | Using infer-stack within job-managed GPU allocations |
+
+## Opt-in experiments
+
+- [Private agent replay experiments](agent-replay.md): capture reasoning loops
+  and compare decoding settings in a separate research process and storage root.
 
 ## Model-specific recipes
 

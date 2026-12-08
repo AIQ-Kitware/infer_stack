@@ -24,7 +24,13 @@ Gemma 4 E2B remains a small multimodal choice; E4B, 26B and 31B are optional.
 Older Qwen, Llama, Mistral, GPT-OSS and comparison variants remain available.
 This is editorial curation, not a measured ranking. Context sizes and VRAM
 requirements are starting estimates. `--all` and `--include` still respect
-hardware eligibility. `--simulate-hardware` is an offline planning tool.
+hardware eligibility. Profiles may additionally declare a minimum amount of
+**available** host RAM for recommendations (`min_host_available_gib` in the
+registry). CLI and TUI use the serving host's current Linux `MemAvailable`;
+unknown or insufficient RAM excludes those profiles from fitting suggestions.
+Browse/import still permits them with an advisory warning. This is neither
+an admission check nor a RAM reservation. `--simulate-hardware` is an offline
+planning tool and does not assume any host RAM.
 
 In `infer-stack tui` (install `infer-stack[tui]`), **Browse models** (`i`)
 searches the complete suggestion registry, including optional and hardware-
@@ -69,8 +75,8 @@ list. Use the browser for the current registry.
   maya-inkling-mini` (see `infer-stack image list`). No manual Docker build is
   needed. Compose manages the
   engine through its custom launcher interface (no vLLM in the image). The
-  long profile has reached readiness on a 3090; performance and quality
-  depend on the workload. See [benchmarking](benchmark.md).
+  long profile completed a 3090 benchmark with prompts past 222,000 tokens.
+  See the [same-GPU comparison](benchmark.md#long-context-comparison-on-one-rtx-3090).
 
 - **Inkling 2 Mini via llama.cpp on a 24 GiB NVIDIA GPU:** an experimental text-only GGUF
   profile is available for Compose via `infer-stack catalog suggest --include
@@ -79,8 +85,7 @@ list. Use the browser for the current registry.
   llama.cpp server with an 8192-token context. The profile has not yet been
   validated on a 3090; available VRAM, context overhead, upstream image changes,
   and model support may affect startup. It downloads the weights on first use.
-  It is a custom OpenAI-compatible launcher under the vLLM catalog engine and
-  is intended for Compose, not KubeAI. Images are disabled in this profile.
+  The `llama.cpp` endpoint runs through Compose in text-only mode.
 
 - [Qwen3.8-Flash-Next on one RTX 3090](qwen38-flash-next-3090.md):
   `infer-stack catalog import qwen38-flash-next-3090` installs a bundled,
@@ -111,6 +116,13 @@ list. Use the browser for the current registry.
   configuration has passed generation readiness on four RTX PRO 6000 GPUs.
   A TP2/32K experimental configuration is also available. Neither targets a
   3090; both can be imported and edited from the registry on other hardware.
+
+- **[Qwen4-35B-A3B](qwen4.md):** native vLLM for official BF16 and llama.cpp
+  for Unsloth UD-Q4_K_M and UD-IQ4_XS GGUF. The eager Q8 128K and 256K
+  variants are recommended with at least 40 GiB available host RAM on a
+  matching GPU. The 256K profile completed a
+  [long-context benchmark](benchmark.md#qwen4-host-memory-residency) on an
+  RTX 3090; lazy variants remain available for explicit import.
 
 ## Preparing runtime images and gated weights
 

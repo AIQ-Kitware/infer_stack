@@ -358,6 +358,31 @@ def test_leases_gpu_and_running_labels():
     assert _gpu_label('gX', observed, assignments) == '-'     # unknown
 
 
+def test_lease_status_preserves_creation_on_renewal(monkeypatch, capsys):
+    from infer_stack.cli import commands_leasing as cl
+    from infer_stack.leasing import Catalog, Controller, Ledger, NullBackend, SqliteStore
+
+    created_at = now = 1767225600.0
+    ledger = Ledger(SqliteStore(':memory:'), clock=lambda: now)
+    controller = Controller(ledger, NullBackend())
+    endpoints = Catalog.from_dict(CATALOG).resolve_names(['qwen-coder'])
+    older = controller.acquire('alice', endpoints).lease
+    now += 3600
+    newer = controller.acquire('bob', endpoints).lease
+    now += 3600
+    ledger.renew(older.id, ttl_seconds=None)
+    monkeypatch.setattr(cl, '_open_controller', lambda config: controller)
+
+    LeasesCLI.main(argv=['--json'])
+    rows = json.loads(capsys.readouterr().out)['leases']
+    assert [row['id'] for row in rows] == [older.id, newer.id]
+    assert rows[0]['created_at'] == created_at
+    assert rows[0]['heartbeat_at'] == now
+
+    LeasesCLI.main(argv=[])
+    assert 'ttl=inf  created=2026-01-01T00:00:00Z' in capsys.readouterr().out
+
+
 def test_renew_extends(env):
     envf = env.tmp / 'is.env'
     AcquireCLI.main(
@@ -457,6 +482,78 @@ def test_kubeai_backend_constructs(env, monkeypatch, tmp_path):
     assert be.base_url == 'http://10.0.0.5:8000/openai/v1'
     assert be.default_resource_profile == 'rtx-4090'
     assert be.state_dir == tmp_path / 'leasing' / 'kubeai'
+
+
+@pytest.mark.parametrize('backend,placement', [
+    ('compose', None), ('kubeai', 'host'), ('kubeai', 'cluster'),
+])
+def test_litellm_image_setting(backend, placement, capsys):
+    """All managed front doors consume the same optional durable setting."""
+    from infer_stack.cli.commands_leasing import _make_backend
+    from infer_stack.cli.commands_meta import ConfigGetCLI, ConfigSetCLI
+    from infer_stack.config import PINNED_IMAGES
+
+    cfg = SimpleNamespace(backend=backend, yes=True)
+    if placement:
+        assert ConfigSetCLI.main(argv=['kubeai_gateway', placement]) == 0
+
+    def gateway():
+        be = _make_backend(cfg)
+        return be if backend == 'compose' else be.gateway
+
+    assert gateway().images == PINNED_IMAGES
+    image = 'ghcr.io/berriai/litellm:v1.108.26'
+    capsys.readouterr()
+    assert ConfigSetCLI.main(argv=['litellm_image', image]) == 0
+    assert 'warning:' not in capsys.readouterr().out
+    assert ConfigGetCLI.main(argv=['litellm_image']) == 0
+    assert capsys.readouterr().out.strip() == image
+    front = gateway()
+    assert front.images == {**PINNED_IMAGES, 'litellm': image}
+    profile = front.render_profile()
+    assert (profile['image'] if placement == 'cluster'
+            else profile['images']['litellm']) == image
+    assert ConfigSetCLI.main(argv=['litellm_image', 'null']) == 0
+    assert gateway().images == PINNED_IMAGES
+
+
+def test_config_status_and_apply_cli(env, monkeypatch, capsys):
+    """Exercise the public dispatch, refusal, diff approval and JSON result."""
+    from infer_stack.cli import main, commands_leasing as cl
+    from test_leasing_profile import controller, cat
+    from test_leasing_compose import FakeDocker, IMAGES
+    from infer_stack.leasing import Catalog
+
+    catalog = Catalog.from_dict(cat('alpha'))
+    docker = FakeDocker()
+    ledger, old = controller(env.tmp, catalog=catalog, docker=docker, ui=False)
+    old.acquire('owner', catalog.resolve_names(['alpha']), wait=False)
+    _, new = controller(env.tmp, catalog=catalog, docker=docker, ui=False,
+                        images={**IMAGES, 'litellm': 'litellm:upgrade'})
+    monkeypatch.setattr(cl, '_open_controller', lambda *a, **kw: new)
+    monkeypatch.setattr(new.backend.gateway, 'gateway_accepts', lambda *a, **kw: True)
+    assert main(argv=['config', 'status', '--json']) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['configured_image'] == 'litellm:upgrade'
+    assert status['effective_image'] == IMAGES['litellm']
+    with pytest.raises(SystemExit, match='--force'):
+        main(argv=['config', 'apply', '--yes'])
+    capsys.readouterr()
+    assert main(argv=['config', 'apply', '--force', '--yes', '--json']) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['changed'] and status['ready']
+    assert status['effective_image'] == 'litellm:upgrade'
+    assert not status['publication_pending'] and status['active_leases'] == 1
+    assert ledger.profile()['images']['litellm'] == 'litellm:upgrade'
+
+
+def test_litellm_image_rejects_non_string_setting(capsys):
+    from infer_stack.cli.commands_leasing import _make_backend
+    from infer_stack.cli.commands_meta import ConfigSetCLI
+
+    ConfigSetCLI.main(argv=['litellm_image', 'true'])
+    with pytest.raises(SystemExit, match='litellm_image.*image reference or null'):
+        _make_backend(SimpleNamespace(backend='compose', yes=True))
 
 
 def test_unknown_endpoint_errors(env):

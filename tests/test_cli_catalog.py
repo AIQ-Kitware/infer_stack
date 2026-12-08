@@ -10,6 +10,7 @@ from infer_stack.cli.commands_catalog import (
     CatalogInitCLI,
     CatalogSuggestCLI,
     EndpointAddCLI,
+    EndpointEditCLI,
     EndpointRmCLI,
     HostAddCLI,
     ModelAddCLI,
@@ -48,6 +49,167 @@ def test_add_model_endpoint_roundtrips_and_validates(tmp_path):
     assert ep.runtime['max_model_len'] == 8192
     assert ep.runtime['extra_args'] == ['--dtype=half', '--enforce-eager']
     assert ep.reclaim == 'keep-warm'
+
+
+@pytest.mark.parametrize('source', ['inline', 'stdin', 'file', 'named'])
+def test_endpoint_add_yaml_roundtrips(tmp_path, monkeypatch, source):
+    import io
+    from infer_stack.cli import ManageCLI
+
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    entry = {
+        'engine': 'llama.cpp', 'model': 'm', 'served_name': 'chat',
+        'sharing': {'mode': 'shared-compatible'},
+        'placement': {'min_vram_gib': 23.9, 'weight_floor': False},
+        'runtime': {
+            'image': 'example/llama:tag', 'max_model_len': 131072,
+            'command': ['--ctx-size', '{max_model_len}', '--port', '{port}'],
+            'env': {'LLAMA_ARG_FLASH_ATTN': 'on', 'LLAMA_ARG_CACHE_TYPE_K': 'q8_0',
+                    'LLAMA_ARG_CACHE_TYPE_V': 'q8_0', 'TEXT': '001'},
+            'mounts': {'/models': 'm/cache'},
+        },
+    }
+    text = yaml.safe_dump({'chat': entry} if source == 'named' else entry)
+    if source == 'inline':
+        args = ['chat', '--yaml', text]
+    elif source == 'file':
+        path = tmp_path / 'endpoint with spaces.yaml'
+        path.write_text(text)
+        args = ['chat', '--yaml-file', str(path)]
+    else:
+        monkeypatch.setattr('sys.stdin', io.StringIO(text))
+        args = ([] if source == 'named' else ['chat']) + ['--yaml', '-']
+    # Exercise the modal parser, not only the leaf's programmatic entry point.
+    ManageCLI.main(argv=['catalog', 'endpoint', 'add', *args, *_opts(tmp_path)])
+    data = yaml.safe_load((tmp_path / 'catalog.yaml').read_text())
+    assert data['endpoints'] == {'chat': entry}
+    assert Catalog.load(cat_path(tmp_path)).endpoints['chat'].runtime['max_model_len'] == 131072
+
+
+def test_endpoint_add_yaml_conflict_dry_run_and_force(tmp_path, capsys):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    path = tmp_path / 'catalog.yaml'
+    original = ['e', '--yaml', '{model: m, runtime: {max_model_len: 8192}}',
+                *_opts(tmp_path)]
+    changed = ['e', '--yaml', '{model: m, runtime: {max_model_len: 131072}}',
+               *_opts(tmp_path)]
+    before = path.read_bytes()
+    EndpointAddCLI.main(argv=[*original, '--dry-run'])
+    assert 'max_model_len: 8192' in capsys.readouterr().out
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=original)
+    before = path.read_bytes()
+    stamp = path.stat().st_mtime_ns
+    EndpointAddCLI.main(argv=original)
+    assert path.stat().st_mtime_ns == stamp
+    with pytest.raises(SystemExit, match='already exists and differs'):
+        EndpointAddCLI.main(argv=changed)
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=[*changed, '--force', '--dry-run'])
+    assert path.read_bytes() == before
+    EndpointAddCLI.main(argv=[*changed, '--force'])
+    assert Catalog.load(path).endpoints['e'].runtime['max_model_len'] == 131072
+
+
+@pytest.mark.parametrize('args, match', [
+    (['e', '--yaml', '[unterminated'], 'cannot read endpoint YAML'),
+    (['e', '--yaml', '[a, b]'], 'nonempty YAML mapping'),
+    (['--yaml', '{one: {model: m}, two: {model: m}}'], 'give NAME'),
+    (['e', '--yaml', '{model: missing}'], 'unknown model'),
+    (['e', '--yaml', '{model: m, served_name: new, public_name: old}'],
+     'both.*served_name.*public_name'),
+    (['e', '--yaml', '{model: m}', '--max-model-len', '8192'],
+     'YAML input cannot be combined'),
+    (['e', '--yaml', '{model: m}', '--yaml-file', 'unused.yaml'], 'not both'),
+])
+def test_endpoint_add_yaml_rejects_invalid_input(tmp_path, args, match):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    path = tmp_path / 'catalog.yaml'
+    before = path.read_bytes()
+    with pytest.raises(SystemExit, match=match):
+        EndpointAddCLI.main(argv=[*args, *_opts(tmp_path)])
+    assert path.read_bytes() == before
+
+
+def test_endpoint_add_yaml_external_and_legacy_noop(tmp_path):
+    path = tmp_path / 'catalog.yaml'
+    assert EndpointAddCLI.main(argv=[
+        '--yaml', 'remote: {external: {api_base: "http://box:8000/v1", model: m}}',
+        *_opts(tmp_path),
+    ]) == 0
+    assert Catalog.load(path).endpoints['remote'].external.model == 'm'
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    args = ['e', '--yaml', '{model: m, public_name: upstream}', *_opts(tmp_path)]
+    EndpointAddCLI.main(argv=args)
+    stamp = path.stat().st_mtime_ns
+    EndpointAddCLI.main(argv=args)
+    assert path.stat().st_mtime_ns == stamp
+    entry = yaml.safe_load(path.read_text())['endpoints']['e']
+    assert entry == {'model': 'm', 'served_name': 'upstream'}
+
+
+def test_endpoint_edit_refuses_active_lease_and_prints_release_command(tmp_path, capsys):
+    from infer_stack.leasing.ledger import Ledger, SqliteStore
+
+    path = tmp_path / 'catalog.yaml'
+    ledger_path = tmp_path / 'lease ledger.db'
+    path.write_text(yaml.safe_dump({
+        'models': {'m': {'source': 'hf://org/M'}},
+        'endpoints': {'chat': {'model': 'm', 'runtime': {
+            'image': 'example/vllm:tag', 'max_model_len': 4096,
+            'env': {'KEEP': 'yes'},
+        }}},
+    }))
+    before = path.read_bytes()
+    ledger = Ledger(SqliteStore(ledger_path))
+    requests = Catalog.load(path).resolve_requests(['chat'])
+    lease = ledger.acquire('test', requests).lease
+    args = ['chat', '--catalog', str(path), '--ledger', str(ledger_path),
+            '--max-model-len', '131072', '--set', 'runtime.env.MODE=long']
+
+    with pytest.raises(SystemExit) as error:
+        EndpointEditCLI.main(argv=args)
+    assert f"infer-stack release {lease.id} --evict --ledger '{ledger_path}'" in str(error.value)
+    assert path.read_bytes() == before
+
+    assert EndpointEditCLI.main(argv=[*args, '--dry-run']) == 0
+    assert 'max_model_len: 131072' in capsys.readouterr().out
+    assert path.read_bytes() == before
+
+    ledger.release(lease.id)
+    expired = Ledger(ledger.store, clock=lambda: 100)
+    expired.acquire('expired', requests, ttl_seconds=180)
+    assert EndpointEditCLI.main(argv=args) == 0
+    runtime = Catalog.load(path).endpoints['chat'].runtime
+    assert runtime == {'image': 'example/vllm:tag', 'max_model_len': 131072,
+                       'env': {'KEEP': 'yes', 'MODE': 'long'}}
+    ledger.store.close()
+
+
+def test_endpoint_edit_refuses_lease_on_shared_deployment(tmp_path):
+    from infer_stack.leasing.ledger import Ledger, SqliteStore
+
+    path = tmp_path / 'catalog.yaml'
+    entry = {'model': 'm', 'served_name': 'shared',
+             'runtime': {'max_model_len': 4096}}
+    path.write_text(yaml.safe_dump({
+        'models': {'m': {'source': 'hf://org/M'}},
+        'endpoints': {'chat': dict(entry), 'other': dict(entry)},
+    }))
+    cat = Catalog.load(path)
+    ledger_path = tmp_path / 'ledger.db'
+    ledger = Ledger(SqliteStore(ledger_path))
+    original = ledger.acquire('first', cat.resolve_requests(['chat'])).lease
+    shared = ledger.acquire('second', cat.resolve_requests(['other'])).lease
+    assert original.deployment_ids == shared.deployment_ids
+    ledger.release(original.id)
+
+    args = ['chat', '--catalog', str(path), '--ledger', str(ledger_path),
+            '--max-model-len', '131072']
+    with pytest.raises(SystemExit, match=f'infer-stack release {shared.id} --evict'):
+        EndpointEditCLI.main(argv=args)
+    assert Catalog.load(path).endpoints['chat'].runtime['max_model_len'] == 4096
+    ledger.store.close()
 
 
 def test_endpoint_add_exact_gpu_pin_merges_with_vram_placement(tmp_path):
@@ -512,3 +674,33 @@ def test_suggest_simulator_gives_a_gpu_free_first_run(tmp_path):
     cat = Catalog.load(cat_path(tmp_path))
     (request,) = cat.resolve_names(['mock-smol'])
     assert request.spec['runtime']['simulator']['kind'] == 'llm-d-sim'
+
+
+def test_endpoint_output_ceiling_add_edit_and_clear(tmp_path):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    EndpointAddCLI.main(argv=['e', '--model', 'm', '--max-model-len', '262144',
+                              '--max-output-tokens', '32768', *_opts(tmp_path)])
+    def resolved():
+        return Catalog.load(cat_path(tmp_path)).resolve_endpoint('e').to_request()
+    a = resolved()
+    assert a.served['max_output_tokens'] == 32768
+    args = ['e', *_opts(tmp_path), '--ledger', str(tmp_path / 'lease.db')]
+    EndpointEditCLI.main(argv=[*args, '--max-output-tokens', '65536'])
+    assert resolved().served['max_output_tokens'] == 65536
+    with pytest.raises(SystemExit, match='max_output_tokens'):
+        EndpointEditCLI.main(argv=[*args, '--max-output-tokens', '262145'])
+    EndpointEditCLI.main(argv=[*args, '--set', 'max_output_tokens=null'])
+    b = resolved()
+    assert 'max_output_tokens' not in b.served
+    assert a.spec == b.spec and a.compat_key == b.compat_key
+
+
+def test_endpoint_edit_repeated_set_is_not_lossy(tmp_path):
+    ModelAddCLI.main(argv=['m', '--source', 'hf://org/M', *_opts(tmp_path)])
+    EndpointAddCLI.main(argv=['chat', '--model', 'm', *_opts(tmp_path)])
+    EndpointEditCLI.main(argv=['chat', *_opts(tmp_path), '--set',
+                               'runtime.max_model_len=8192', '--fields',
+                               'runtime.env.TEST_A=a', '--set', 'runtime.env.TEST_B=b'])
+    runtime = Catalog.load(cat_path(tmp_path)).endpoints['chat'].runtime
+    assert runtime['max_model_len'] == 8192
+    assert runtime['env'] == {'TEST_A': 'a', 'TEST_B': 'b'}

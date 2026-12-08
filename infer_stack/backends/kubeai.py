@@ -394,9 +394,7 @@ def render_models(
             out.unrenderable.add(deployment.id)
             out.errors.append(
                 f'{deployment.id}: engine {deployment.engine!r} is not '
-                'supported by the kubeai backend yet (KubeAI serves models, '
-                'not daemons — the catalog\'s host-centric ollama endpoints '
-                'do not map onto it). Use --backend compose for ollama.'
+                'supported by the kubeai backend. Use --backend compose for this engine.'
             )
             continue
         from ..leasing.launch import translate_legacy
@@ -833,7 +831,11 @@ class KubeaiBackend(ConvergeScaffold):
             served = request.served.get('served_model_name') or alias
             return GatewayRoute(alias, 'openai', model_name_for(served), base,
                                 max_input_tokens=effective_max_model_len(
-                                    request.spec.get('runtime')))
+                                    request.spec.get('runtime')),
+                                max_output_tokens=request.served.get('max_output_tokens'),
+                                supports_vision=request.served.get('supports_vision'),
+                                reasoning_efforts=tuple(
+                                    request.served.get('reasoning_efforts') or ()))
 
         return catalog_routes(catalog, managed)
 
@@ -861,9 +863,12 @@ class KubeaiBackend(ConvergeScaffold):
         from ..leasing.gateway import (
             catalog_routes,
             deployment_route_max_input_tokens,
+            deployment_route_max_output_tokens,
+            deployment_route_supports_vision,
             upstream_route,
         )
         from ..leasing.routes import GatewayRoute, route_table
+        from ..leasing.reasoning import deployment_declared_efforts
 
         if self.gateway is None:
             return [], []
@@ -873,7 +878,13 @@ class KubeaiBackend(ConvergeScaffold):
             routes = [
                 upstream_route(gid, endpoint, name, base,
                                max_input_tokens=deployment_route_max_input_tokens(
-                                   by_id[gid], endpoint, catalog=self.catalog))
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               max_output_tokens=deployment_route_max_output_tokens(
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               supports_vision=deployment_route_supports_vision(
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               reasoning_efforts=deployment_declared_efforts(
+                                   by_id[gid], endpoint, self.catalog))
                 for name, gid in sorted(rendered.models.items())
                 for endpoint in sorted(by_id[gid].served)
             ]
@@ -894,7 +905,18 @@ class KubeaiBackend(ConvergeScaffold):
                 max_input_tokens=(
                     deployment_route_max_input_tokens(
                         deployment, alias, catalog=self.catalog)
-                    if deployment is not None else None)))
+                    if deployment is not None else None),
+                max_output_tokens=(
+                    deployment_route_max_output_tokens(
+                        deployment, alias, catalog=self.catalog)
+                    if deployment is not None else None),
+                supports_vision=(
+                    deployment_route_supports_vision(
+                        deployment, alias, catalog=self.catalog)
+                    if deployment is not None else None),
+                reasoning_efforts=(
+                    deployment_declared_efforts(deployment, alias, self.catalog)
+                    if deployment is not None else ())))
         return route_table(catalog, models), []
 
     def _set_front_door(self, desired, rendered: RenderedModels) -> None:

@@ -2,6 +2,151 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Configurable LiteLLM gateway image
+
+- Honor optional `config set litellm_image IMAGE` for Compose and both KubeAI
+  gateway placements. Null restores the bundled pin; the existing recovery
+  profile defers automatic global image changes until the stack is quiescent.
+- Add `config status` to distinguish configured and effective images, and
+  `config apply` to explicitly adopt just the gateway image through the
+  existing approval and selective reconciliation path. Retain live leases
+  and healthy model containers; require `--force` for active leases and
+  explicit re-approval to supersede a pending publication.
+
+### Private agent generation replay (experimental)
+
+- Add opt-in `experiment replay record`, `inspect`, and `run` for streaming
+  chat request capture and paired sampler/template experiments. Record
+  repetition heuristics, tool-call observations and reported token usage
+  separately from the portable benchmark ledger. Use a dedicated private
+  experimental storage root, payload budget, and lazy-loaded research modules.
+  Never execute generated tool calls or change serving defaults.
+
+### Reasoning compatibility across gateway protocols
+
+- Pin LiteLLM v1.112.3 for capability-based reasoning-effort normalization
+  and reasoning-stream translation. Keep explicit image overrides available.
+- Preserve native reasoning declarations on KubeAI routes and remembered
+  upstream aliases. Reuse the existing per-alias metadata and gateway policy
+  rather than adding request rewriting or new engine flags.
+- Add an explicit live diagnostic for Chat Completions and Messages reasoning
+  streams and JSON responses, including unsupported effort spellings and
+  Anthropic thinking budgets.
+
+### Qwen4 196k Q8 vision and clickable benchmark artifacts
+
+- Bundle the measured `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision`
+  profile, retaining the 128K F16 daily-use alternative. Record the corrected
+  30-trial run and preserve the earlier mixed-precision result separately.
+- Print benchmark ledger, live/final HTML, report directory and ZIP locations
+  as Rich file hyperlinks on interactive terminals, with plain absolute paths
+  on redirected stdout. Apply the same presentation to offline report/export.
+
+### Portable benchmark campaigns
+
+- Preserve all repeated `--set` assignments in benchmark and catalog commands,
+  preserve repeated resume paths, and log the resolved public serving options
+  before benchmark acquisition. Record the Toothbrush context sweep and
+  correct the mislabeled 196k Q8 experiment to its actual mixed 128K recipe.
+
+- Add transient, content-addressed endpoint overrides (`benchmark run --set`),
+  a `long-context` workload preset, trusted YAML suite matrices, and plan preview.
+  Reuse normal catalog publication and owned lease lifecycle without editing
+  the user's catalog; resolve bundled profiles without a manual import.
+- Automatically export checksummed result ZIPs, ingest/deduplicate JSONL and
+  ZIP results offline, expose campaign coverage and resume complete local cases.
+- Use the shared color-aware stderr logger for benchmark diagnostics and progress;
+  emit ERROR severity and nonzero exit status for failed benchmarks;
+  defer live reporting until a successful trial, keep failure-only diagnostics
+  in the ledger, and label partial performance results as partial.
+- Sample host CPU/swap/major-fault counters and available RAM during requests;
+  document a single-command participant workflow and a runnable Qwen4 suite.
+
+### Suggest the measured Qwen4 128K F16 eager vision profile
+
+- Bundle `qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision` with the
+  revision-pinned F16 projector and F16 K/V cache, using the existing eager
+  hardware and host-memory suggestion gates. Keep text-only variants intact.
+- Propagate explicit per-variant vision metadata into catalog and discovery;
+  record all 18 paired Toothbrush benchmark observations and their limitations.
+
+### Suggest the measured Qwen4 196k F16 eager profile
+
+- Add `qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager` with a 196608-token
+  window and F16 K/V cache to normal hardware-aware suggestions, using the
+  existing eager loading recipe and advisory available-RAM gate. Preserve
+  all previous profiles and local catalog settings.
+- Record the successful Namek 15-trial benchmark and its measurement limits.
+
+### Configure and test vision endpoints
+
+- Declare optional `supports_vision` metadata per chat endpoint and propagate
+  it through gateway routes, registries and external endpoints. Edit llama.cpp
+  projector launch flags with a guarded catalog command, including CPU offload
+  and disabling vision.
+- Send local images and check two known-color images with `infer-stack test`.
+  Add image-aware benchmark workloads with image identity and existing latency,
+  throughput, cache, PCIe and memory measurements. Text-only defaults remain.
+- Add `benchmark run --compare-vision` for paired text/image sweeps on one
+  benchmark-owned lease, with live/offline comparison reports and explicit
+  incomplete-pair coverage. Existing leases are not automatically released.
+
+### Advertise explicit endpoint completion budgets
+
+- Add optional endpoint-level `max_output_tokens`, with catalog add/edit
+  support and gateway route diagnostics. Preserve the value per alias across
+  Compose, dynamic routing, KubeAI, and the registry, without changing runtime
+  identity or request defaults. Existing endpoints retain their behavior.
+
+### Chat with ready endpoints in the TUI
+
+- Add a Chat tab with independent in-memory conversations, multiline input,
+  streaming text, Markdown answers, collapsible reasoning, cancellation,
+  regeneration, clipboard actions and reported token/cache/latency metrics.
+- Read native reasoning effort and context metadata from the gateway without
+  performing inference probes. Respect the existing ready endpoint selector;
+  chat does not acquire, release or otherwise change leases.
+
+### Suggest Qwen4 eager profiles with host memory headroom
+
+- Add the measured Q8 128K and 256K eager profiles and an explicit lazy Q8
+  128K comparison. Normal suggestions recommend eager variants only with
+  sufficient available host RAM; browse/import remain advisory, and existing
+  catalog entries are preserved.
+- Record host memory availability and swap/cache/shared memory in benchmark
+  observations before/after acquisition and trials. Document the controlled
+  memory-pressure intervention and long-context results.
+- Log the result or failure of live llama.cpp effort discovery; new Qwen4
+  variants inherit the explicit native effort metadata.
+
+### Discover llama.cpp reasoning effort levels
+
+- Declare the native Qwen4 reasoning levels on both bundled GGUF profiles and
+  their inherited variants. For existing/custom Compose llama.cpp chat
+  endpoints without a declaration, learn the effort levels from the running
+  server's `/props`, cache them by serving configuration, and publish through
+  the normal LiteLLM route path. Failed probes are nonfatal; explicit catalog
+  declarations win. `infer-stack apply` refreshes already-leased models.
+
+### Register endpoints from YAML
+
+- `catalog endpoint add NAME --yaml TEXT`, `--yaml -` (stdin), and
+  `--yaml-file PATH` accept the complete endpoint schema, including nested
+  runtime and placement fields. Omit NAME to accept a single named mapping
+  from `catalog endpoint show NAME`. Catalog validation, collision checks,
+  idempotency, `--force`, and `--dry-run` retain the existing add semantics.
+
+### Show when a lease was created
+
+- `infer-stack leases` and the remote dashboard show lease creation times in
+  UTC. JSON status includes original creation and last heartbeat in Unix seconds.
+
+### Inspect leased endpoints in the TUI
+
+- Edit opens a read-only settings form for an actively leased endpoint, with
+  a persistent release-before-editing message and complete catalog YAML.
+  Saving checks for protecting leases again, including shared deployments.
+
 ### Preserve literal child arguments after `run --`
 
 - Split the child command before configuration parsing. Numeric-looking tokens
@@ -1196,7 +1341,10 @@ States the part that is not automatic: `$SLURM_JOB_GPUS` must be passed as
 including cards allocated to another job, and the failure surfaces later as a
 CUDA OOM in whichever job loses.
 
-## Version 0.7.3 - Unreleased
+## Version 0.7.4 - Unreleased
+
+
+## Version 0.7.3 - Released 2026-11-25
 
 
 ## Version 0.7.2 - Released 2026-10-07

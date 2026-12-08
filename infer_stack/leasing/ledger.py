@@ -515,6 +515,16 @@ class Ledger:
             ]
         return leases, deployments
 
+    def active_endpoint_leases(self, endpoint: str) -> list[Lease]:
+        """Leases protecting this alias or a shared deployment serving it."""
+        leases, deployments = self.status(virtual_expiry=True)
+        serving = {deployment.id for deployment in deployments
+                   if endpoint in deployment.served}
+        return [lease for lease in leases
+                if lease.state == LeaseState.ACTIVE
+                and (endpoint in lease.endpoints
+                     or serving.intersection(lease.deployment_ids))]
+
     # -- desired-state generation (see store; distinct from apply intent) -------
 
     def mark_publication_pending(

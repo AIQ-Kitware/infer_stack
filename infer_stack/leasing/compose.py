@@ -65,12 +65,17 @@ from .gateway import (
     remembered_rows,
     render_front_door,
 )
-from .launch import VLLM_DEFAULTS, effective_max_model_len, env_string, fill, translate_legacy
+from .launch import (
+    OPENAI_SERVER_ENGINES, VLLM_DEFAULTS, effective_max_model_len,
+    env_string, fill, translate_legacy,
+)
 from .models import Deployment, is_reservation, served_name
+from .reasoning import deployment_declared_efforts, llama_cpp_efforts, parse_efforts
 from .naming import (  # noqa: F401  (public names re-exported for callers)
     OLLAMA_CONTAINER_PORT,
     VLLM_CONTAINER_PORT,
     _unique_vllm_service_name,
+    openai_service_name,
     dns_slug,
     ollama_service_name,
     ollama_service_name_for,
@@ -145,7 +150,7 @@ def profile_images(profile: dict[str, Any]) -> list[str]:
             req = union.resolve_endpoint(name).to_request()
         except Exception:  # noqa: BLE001 - an unresolvable endpoint serves nothing
             continue
-        if req.engine == 'vllm':      # same sources the render uses
+        if req.engine in OPENAI_SERVER_ENGINES:      # same sources the render uses
             wanted.add((req.spec.get('runtime') or {}).get('image') or images['vllm'])
         elif req.engine == 'ollama':
             wanted.add(req.spec.get('image') or images['ollama'])
@@ -333,7 +338,7 @@ def vllm_service_dict(deployment: Deployment) -> dict[str, Any]:
             runtime.get('pipeline_parallel_size', 1) or 1
         ),
         'data_parallel_size': int(runtime.get('data_parallel_size', 1) or 1),
-        # Model-level knobs (compat-key members; see catalog._resolve_vllm).
+        # Model-level knobs (compat-key members; see catalog._resolve_openai_server).
         'revision': deployment.spec.get('revision'),
         'quantization': deployment.spec.get('quantization'),
         'dtype': deployment.spec.get('dtype'),
@@ -492,7 +497,7 @@ def _vllm_service(
             f'{state["cuda_cache"]}:/root/.nv',
         ],
         'restart': 'unless-stopped',
-        'labels': {DEPLOYMENT_LABEL: deployment.id, ENGINE_LABEL: 'vllm'},
+        'labels': {DEPLOYMENT_LABEL: deployment.id, ENGINE_LABEL: deployment.engine},
         'healthcheck': {
             'test': ['CMD', 'curl', '-f', 'http://localhost:8000/health'],
             'interval': '30s',
@@ -644,10 +649,10 @@ def render_compose(
         if deployment.id not in assignments:
             continue
         gpus = assignments[deployment.id]
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             # Unique-per-deployment names in dynamic-routing mode so same-model
             # --dedicated deployments don't collapse onto one container/GPU.
-            name = vllm_service_name(deployment, unique=dynamic_routing)
+            name = openai_service_name(deployment, unique=dynamic_routing)
         elif deployment.engine == 'ollama':
             name = ollama_service_name(deployment)
         else:
@@ -677,7 +682,7 @@ def render_compose(
         # that killed readiness mid-request). Omitting it makes each upstream's
         # rendered service depend only on the deployment itself -> no churn, the
         # same no-blip property the static gateway config already has.
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             port = None if litellm else VLLM_HOST_PORT_BASE + vllm_i
             vllm_i += 0 if litellm else 1
             services[name] = _vllm_service(deployment, gpus, port, images, state)
@@ -1648,7 +1653,7 @@ class ComposeBackend(ConvergeScaffold):
         from .vram import measurement_key_for_spec, weight_floor_gib
 
         for deployment in desired:
-            if deployment.engine != 'vllm':
+            if deployment.engine not in OPENAI_SERVER_ENGINES:
                 continue
             try:
                 spec = deployment.spec
@@ -1716,8 +1721,8 @@ class ComposeBackend(ConvergeScaffold):
         container is already gone.
         """
         try:
-            if deployment.engine == 'vllm':
-                name = vllm_service_name(
+            if deployment.engine in OPENAI_SERVER_ENGINES:
+                name = openai_service_name(
                     deployment, unique=self.dynamic_routing
                 )
             elif deployment.engine == 'ollama':
@@ -1729,6 +1734,96 @@ class ComposeBackend(ConvergeScaffold):
             )
         except Exception:
             return ''
+
+    @property
+    def _effort_cache_path(self) -> Path:
+        return self.state_dir / 'llama_cpp_efforts.json'
+
+    def _discovered_efforts(self) -> dict[str, tuple[str, ...]]:
+        """Host-local cache keyed by serving compatibility, not public alias."""
+        try:
+            data = json.loads(self._effort_cache_path.read_text())
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        return {key: levels for key, raw in data.items()
+                if (levels := parse_efforts(raw)) is not None}
+
+    def _probe_llama_cpp_efforts(self, deployment: Deployment) -> tuple[str, ...] | None:
+        """GET only the placed upstream's /props, with a bounded timeout.
+
+        Engines have no host ports behind LiteLLM. Use its Python interpreter
+        on the Compose network, not the gateway API (which has no /props).
+        Only the capability subobject leaves the container. Older servers,
+        access failures and malformed JSON are all unknown, not non-thinking.
+        """
+        service = openai_service_name(deployment, unique=self.dynamic_routing)
+        url = f'http://{service}:{VLLM_CONTAINER_PORT}/props'
+        script = (
+            'import json,sys,urllib.request; '
+            'opener=urllib.request.build_opener(urllib.request.ProxyHandler({})); '
+            'r=opener.open(sys.argv[1],timeout=2); '
+            'p=json.load(r); '
+            'print(json.dumps({"chat_template_caps":p.get("chat_template_caps")}))'
+        )
+        from .._log import logger
+        try:
+            raw = self.run([*self.compose_argv(), 'exec', '-T', LITELLM_SERVICE,
+                            'python', '-c', script, url], timeout=5)
+            levels = llama_cpp_efforts(json.loads(raw))
+        except Exception as ex:  # capability discovery must never gate readiness
+            logger.warning('Reasoning discovery for {} could not read /props ({}); '
+                           'keeping cached or declared metadata', service, type(ex).__name__)
+            return None
+        if levels is None:
+            logger.warning('Reasoning discovery for {}: /props has no usable '
+                           'effort metadata; keeping cached or declared metadata', service)
+        elif not levels:
+            logger.info('Reasoning discovery for {}: no distinct effort levels reported', service)
+        else:
+            logger.info('Reasoning discovery for {}: {}', service, ', '.join(levels))
+        return levels
+
+    def discover_reasoning_efforts(self, deployments: list[Deployment]) -> dict[str, tuple[str, ...]]:
+        """Collect changed observations; no writes, no inference, no render.
+
+        Called under the controller's global lock after readiness or manual
+        apply. Explicit per-alias declarations win; only probe an undeclared
+        chat alias of a uniquely resident llama.cpp deployment.
+        """
+        if not self.litellm or self.fronts_elsewhere:
+            return {}
+        candidates = [d for d in deployments if d.engine == 'llama.cpp' and any(
+            (payload or {}).get('protocol', 'chat') == 'chat'
+            and not deployment_declared_efforts(d, alias, self.catalog)
+            for alias, payload in d.served.items())]
+        if not candidates:
+            return {}
+        residency = self.residency()
+        cached = self._discovered_efforts()
+        changes = {}
+        seen = set()
+        for d in candidates:
+            unit = residency.unique_unit(d.id)
+            expected = openai_service_name(d, unique=self.dynamic_routing)
+            if d.compat_key in seen:
+                continue
+            if unit is None or unit.service != expected:
+                from .._log import logger
+                logger.debug('Reasoning discovery skipped for {}: no unique expected engine service', expected)
+                continue
+            seen.add(d.compat_key)
+            levels = self._probe_llama_cpp_efforts(d)
+            if levels is not None and levels != cached.get(d.compat_key, ()):
+                changes[d.compat_key] = levels
+        return changes
+
+    def remember_reasoning_efforts(self, changes: dict[str, tuple[str, ...]]) -> None:
+        """Persist only changed observations before a normal publication."""
+        data = self._discovered_efforts()
+        data.update(changes)
+        self._atomic_write(self._effort_cache_path, json.dumps(data, sort_keys=True) + '\n')
 
     def _front_door_routes(
         self, desired: list[Deployment], assignments: dict[str, list[int]]
@@ -1742,7 +1837,8 @@ class ComposeBackend(ConvergeScaffold):
         return front_door_routes(
             desired, assignments, catalog=self.catalog, dynamic=self.dynamic_routing,
             registry=[] if self.dynamic_routing else self.gateway.registry_routes(),
-            extra=self.extra_routes, extra_dynamic=self.extra_dynamic_routes)
+            extra=self.extra_routes, extra_dynamic=self.extra_dynamic_routes,
+            discovered_efforts=self._discovered_efforts())
 
     def _remembered_rows(self, desired, assignments) -> dict[str, dict[str, Any]]:
         """The registry rows an approved static render adds: its routed
@@ -1752,7 +1848,8 @@ class ComposeBackend(ConvergeScaffold):
             return {}
         defined = set(getattr(self.catalog, 'endpoints', None) or {})
         return remembered_rows(desired, assignments, defined=defined,
-                               extra=self.extra_routes)
+                               extra=self.extra_routes,
+                               discovered_efforts=self._discovered_efforts())
 
     #: Routes from the owner of engines this project does not run (the kubeai
     #: backend, whose gateway this is): static and dynamic, both pointing at
@@ -2604,13 +2701,13 @@ class ComposeBackend(ConvergeScaffold):
             )
             return Readiness(ok, reason)
         # No gateway: probe the engine's own published API. Ollama loads on first
-        # request, so the pull above is the readiness we can confirm for it; a
-        # vLLM upstream we probe directly with a real generation.
+        # request, so the pull above is the readiness we can confirm for it; an
+        # OpenAI-compatible upstream we probe directly with a real generation.
         if deployment.engine == 'ollama':
             return Readiness(True, 'ollama tag pulled')
         base = self._published_v1_url(deployment)
         if base is None:
-            return Readiness(False, 'vLLM upstream has no published port yet')
+            return Readiness(False, f'{deployment.engine} upstream has no published port yet')
         ok, reason = openai_ready(
             base_url=base,
             model=served.get('served_model_name') or endpoint,

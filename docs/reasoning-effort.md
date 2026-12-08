@@ -5,7 +5,8 @@ Qwen3.8's chat template distinguishes **`low`**, **`medium`**, and **`xhigh`**.
 no extra effort instruction, while `low` and `xhigh` insert different
 instructions. These settings shape reasoning from the beginning; they are
 **not** token-budget cutoffs. `minimal`, `high`, and `max` are *not* native
-values in the stock Qwen3.8 template. A client should not silently map them.
+values in the stock Qwen3.8 template. Direct clients should send native values; cross-protocol requests through a
+compatible gateway can use the explicit capability-based normalization below.
 
 ## Catalog and gateway
 
@@ -50,6 +51,135 @@ Changes to reasoning effort between client turns **do not restart the engine**.
 The per-endpoint capability declaration is not a new vLLM launcher argument,
 so no extra vLLM compile-cache variant is created.
 
+## Gateway normalization for mixed client protocols
+
+The bundled LiteLLM image is `ghcr.io/berriai/litellm:v1.112.3`. The same
+`model_info.reasoning_effort_levels` list opts into LiteLLM's deployment-specific
+reasoning-effort normalization, using its default upward rounding policy. The
+list describes **native** engine capabilities, not every client spelling. For
+example, Qwen4 accepts `low`, `high`, and `xhigh` (plus its server-side `none`
+switch). An explicit positive `medium` request should round to `high`, and
+`max` should clamp to `xhigh`. This is an effort translation, not an exact
+reasoning-token budget. Explicit `none` is not promoted to a positive effort;
+no effort is invented for a route with unknown capabilities. Native values
+remain native. Infer-stack does not rewrite inference requests itself.
+
+This is useful for Claude Code and other Anthropic-compatible clients: the
+Messages API can translate a 2048-token thinking budget to `medium`, which
+an unadapted Qwen4 chat template rejects. The older `v1.108.26` gateway
+restored streamed thinking in the operator's test, but rejected that budget;
+the newer release contains the per-deployment rounding mechanism. See
+[LiteLLM reasoning effort](https://docs.litellm.ai/docs/completion/reasoning_content).
+
+To adopt the bundled image on an existing stack, clear any explicit override
+and apply the gateway-only change (pause in-flight requests first):
+
+```bash
+infer-stack config set litellm_image null
+infer-stack config status
+infer-stack config apply --force
+```
+
+The image change can restart LiteLLM without unloading resident models. For
+Postgres-backed dynamic routing, back up the gateway database before upgrading;
+image rollback does not undo database migrations. If using an older gateway
+image intentionally, native effort discovery still works, but do not assume
+that unsupported levels will be normalized. If an active route's metadata is
+missing, `infer-stack apply` can rediscover and publish its llama.cpp capabilities.
+
+Run the opt-in smoke test against a ready reasoning-capable alias:
+
+```bash
+python scripts/check_reasoning_gateway.py qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager
+python scripts/check_reasoning_gateway.py qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-eager --nonstream
+```
+
+It checks Chat Completions and Messages, defaults and explicit effort/budget,
+reasoning and answer presence, normal termination, and single message start/stop
+for Messages streams. `--show-thinking` prints the entire received reasoning
+and answer. The diagnostic makes real inference requests, but neither changes
+configuration nor manages leases. It exits nonzero on failure and reports the
+HTTP error body with the master key redacted. It observes client-visible output;
+check engine/gateway logs to establish the exact forwarded effort. Actual
+behavior with the new image must be verified on the serving host.
+
+## llama.cpp: automatic capability discovery
+
+For managed Compose `llama.cpp` chat endpoints, an undeclared effort list is
+learned from the running server's `GET /props` response after a waited acquire
+(or during `infer-stack apply` for an already-running leased deployment).
+The server reports `chat_template_caps.reasoning_effort_levels` and rejected
+levels. Infer-stack advertises only recognized, distinct reported levels and
+adds `none` as the server's disable-thinking switch when selectable effort
+is established. Older servers without this metadata, inaccessible or malformed
+responses, and unavailable probes do not prevent acquisition. A failed probe
+retains the last successful observation.
+
+Explicit catalog `reasoning_efforts` declarations take precedence. The bundled
+Qwen4 GGUF profiles (including their context variants) declare `[none, low,
+high, xhigh]`; existing catalogs do not need to be rewritten to discover their
+live capabilities. In particular, after upgrading infer-stack while a Qwen4
+endpoint is running, run `infer-stack apply` and `/litellm-refresh` in pi.
+If a server does not report usable levels, set the catalog field manually
+according to the template's documentation.
+
+Discovery uses the LiteLLM container's network to reach the specific managed
+engine's `/props`, with a bounded timeout and no new exposed port or generation
+request. Observations are cached in `llama_cpp_efforts.json` beside the rendered
+Compose project, keyed by serving compatibility (including the model, revision,
+image and structural launch configuration), not just an alias. They do not
+change the catalog, model identity, or GPU placement. Acquisition probes again
+so changed templates at an unchanged local path or image tag can be noticed.
+A successful observation with no distinct supported levels clears previous
+inferred levels; older/malformed responses do not. The cache is advisory:
+manual declarations are authoritative, and this feature does not infer effort
+from model names or discover arbitrary model metadata.
+
+A newly learned or changed capability is published using the normal locked
+reconciliation. Static routing may recreate LiteLLM once to publish the new
+metadata (briefly interrupting gateway requests); the model container stays
+running, and a waited acquire rechecks readiness. Dynamic routing updates the
+managed route through the admin API. No unchanged observation causes a
+republication. Pending operator-approved/staged publications are not promoted
+by capability discovery. If publication is declined or fails, retry with
+`infer-stack apply`. Without LiteLLM, clients can inspect the engine's `/props`
+directly. Automatic probing is still specific to Compose llama.cpp. KubeAI
+now preserves explicitly declared levels across its static and dynamic routes
+and remembered upstream aliases; it does not automatically probe templates.
+
+### Existing Qwen4 aliases still reporting no thinking
+
+Registry updates are additive and do not edit local catalog entries, even if
+an alias has the same name as a new bundled profile. A profile cloned before
+reasoning support was declared may still be missing that field. After updating
+the serving host, `infer-stack apply` should probe an active undeclared
+llama.cpp endpoint and report discovered levels (or explain why the probe
+could not read usable metadata). Check the gateway before blaming the client:
+
+```bash
+alias=qwen4-35b-a3b-unsloth-iq4-xs-256k-eager
+url=$(infer-stack env OPENAI_BASE_URL)
+curl -fsS "${url%/}/model/info" \
+  -H "Authorization: Bearer $(infer-stack env LITELLM_MASTER_KEY)" |
+  python -c 'import json,sys; print([(r.get("model_name"), (r.get("model_info") or {}).get("supports_reasoning"), (r.get("model_info") or {}).get("reasoning_effort_levels")) for r in json.load(sys.stdin).get("data", []) if r.get("model_name") == sys.argv[1]])' "$alias"
+```
+
+The expected result has `supports_reasoning=True` and the Qwen4 effort list
+for an explicitly declared endpoint. A working gateway with a stale pi model
+list needs `/litellm-refresh` and reselecting the model. If discovery cannot
+establish levels, release the endpoint's own leases, then make the declaration
+explicit and reacquire normally:
+
+```bash
+infer-stack catalog endpoint edit "$alias" \
+    --set 'reasoning_efforts=[none, low, high, xhigh]'
+```
+
+Do not override template-specific levels for an arbitrary GGUF based on its
+name. The above explicit list is for the pinned Qwen4 recipe, not a fallback
+for unknown models. Live `/props`, LiteLLM and pi behavior require testing on
+the serving host; inspecting the registry alone is not proof of discovery.
+
 ## pi
 
 Install both pi packages in the client environment:
@@ -76,8 +206,9 @@ as normal (`/login litellm`, or your existing infer-stack/pi bridge). Then:
 The bare `/effort` opens a picker. These commands affect **subsequent
 requests**, not the currently running request. `pi-effort` also has `/effort
 default`; on HyperQwen that should leave the effort unspecified, letting the
-chat template pick `xhigh`. Do not claim `off`, `minimal`, or `high` work
-through this endpoint without a separately verified template adaptation.
+chat template pick `xhigh`. These commands should continue to advertise native levels. Gateway
+normalization of other client spellings is not a change to the chat template;
+do not claim an unsupported value works directly at the engine.
 
 ## End-to-end smoke test on a running stack
 

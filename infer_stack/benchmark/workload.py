@@ -22,15 +22,18 @@ def prompt(nlines, seed):
 
 
 def request(base_url, key, model, text, *, protocol='chat', max_tokens=512,
-            timeout=180, effort=None):
+            timeout=180, effort=None, image=None):
     payload = {'model': model, 'max_tokens': max_tokens, 'stream': True,
                'stream_options': {'include_usage': True}, 'temperature': 0.0}
+    if image is not None and protocol != 'chat':
+        raise ValueError('image input requires chat completions')
     if protocol == 'completions':
         route = '/completions'
         payload['prompt'] = text
     else:
         route = '/chat/completions'
-        payload['messages'] = [{'role': 'user', 'content': text}]
+        content = text if image is None else image.content(text)
+        payload['messages'] = [{'role': 'user', 'content': content}]
         if effort:
             payload['reasoning_effort'] = effort
     headers = {'Authorization': 'Bearer ' + key} if key else {}

@@ -1,0 +1,22 @@
+# Portable experiment; local GPU selection is a command-line option.
+schema: infer-stack-benchmark-suite/1
+name: qwen4-vision-context-study
+endpoints:
+  - profile: qwen4-35b-a3b-unsloth-iq4-xs-128k-f16-eager-vision
+    matrix:
+      runtime.max_model_len: [131072, 196608]
+      runtime.env.LLAMA_ARG_CACHE_TYPE_K: [f16, q8_0]
+      runtime.env.LLAMA_ARG_CACHE_TYPE_V:
+        match: runtime.env.LLAMA_ARG_CACHE_TYPE_K
+workload:
+  type: synthetic-code-review-v1
+  contexts: [8192, 32768, 114688, 163840, 188416]
+  generation_tokens: 256
+  repeats: 1
+  modalities: [text, image]
+  image_size: 512
+  prefix_reuse: true
+execution:
+  timeout: 7200
+  request_timeout: 3600
+  incompatible_hardware: skip

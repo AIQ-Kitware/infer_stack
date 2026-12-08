@@ -90,7 +90,10 @@ from typing import Any
 
 import yaml
 
-from .launch import effective_max_model_len, launch_identity, translate_legacy
+from .launch import (
+    OPENAI_SERVER_ENGINES, VLLM, catalog_engine, effective_max_model_len,
+    launch_identity, translate_legacy,
+)
 from .endpoints import ExternalTarget, ManagedTarget, ResolvedEndpoint, external_errors
 from .models import (
     EndpointRequest,
@@ -99,7 +102,6 @@ from .models import (
     vllm_structural,
 )
 
-VLLM = 'vllm'
 OLLAMA = 'ollama'
 
 DEFAULT_RECLAIM = 'stop'
@@ -208,6 +210,10 @@ class EndpointSpec:
     external: ExternalTarget | None = None
     #: The endpoint's mapping as written, for validating an external one.
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    # Optional client completion ceiling; not part of runtime capacity.
+    max_output_tokens: int | None = None
+    # Explicit client capability, not inferred from a model name.
+    supports_vision: bool | None = None
 
 
 def _parse_sharing(value: Any) -> str:
@@ -247,13 +253,13 @@ PLACEMENT_KEYS = frozenset({'min_vram_gib', 'gpu_indices', 'node', 'pool', 'weig
 
 
 def _placement_errors(ep: EndpointSpec) -> list[str]:
-    """Validate an endpoint's ``placement`` block (vllm-only, typed keys)."""
+    """Validate placement for managed OpenAI-compatible endpoints."""
     if not ep.placement:
         return []
     errors: list[str] = []
-    if ep.engine != VLLM:
+    if ep.engine not in OPENAI_SERVER_ENGINES:
         errors.append(
-            f"endpoint '{ep.name}': 'placement' is only supported on vllm "
+            f"endpoint '{ep.name}': 'placement' is only supported on vllm or llama.cpp "
             f"endpoints (engine is '{ep.engine}'); Ollama daemons pin via "
             f"their runtime_host's placement.gpu_indices"
         )
@@ -342,8 +348,8 @@ def _runtime_errors(ep: EndpointSpec) -> list[str]:
         errors.append(f"endpoint '{ep.name}': {ex}")
     shm = (ep.runtime or {}).get('shm_size')
     if shm is not None:
-        if ep.engine != VLLM:
-            errors.append(f"endpoint '{ep.name}': runtime.shm_size is for vllm "
+        if ep.engine not in OPENAI_SERVER_ENGINES:
+            errors.append(f"endpoint '{ep.name}': runtime.shm_size is for managed OpenAI-compatible "
                           'endpoints')
         elif not re.fullmatch(r'\d+(\.\d+)?\s*[kmg]?b?', str(shm), re.IGNORECASE):
             errors.append(f"endpoint '{ep.name}': runtime.shm_size must be a size "
@@ -435,20 +441,23 @@ class Catalog:
                     external=(ExternalTarget(
                         api_base=str(ext.get('api_base') or ''),
                         model=str(ext.get('model') or ''),
-                        api_key_env=ext.get('api_key_env'))
+                        api_key_env=ext.get('api_key_env'),
+                        supports_vision=spec.get('supports_vision'))
                         if isinstance(ext, dict) else None),
                     raw=dict(spec),
+                    supports_vision=spec.get('supports_vision'),
                 )
                 continue
+            runtime = translate_legacy(dict(spec.get('runtime') or {}))
             endpoints[name] = EndpointSpec(
                 name=name,
-                engine=spec.get('engine', VLLM),
+                engine=catalog_engine(spec.get('engine', VLLM), runtime),
                 # Absent reads as empty, which is exactly what `errors()`
                 # reports as "needs a 'model'".
                 model=spec.get('model') or '',
                 host=spec.get('host'),
                 # A pre-generic `serve_recipe` is read as the fields it meant.
-                runtime=translate_legacy(dict(spec.get('runtime') or {})),
+                runtime=runtime,
                 sharing=_parse_sharing(spec.get('sharing')),
                 reclaim=_parse_reclaim(spec.get('reclaim')),
                 served_name=spec.get('served_name') or spec.get('public_name'),
@@ -457,6 +466,8 @@ class Catalog:
                     if isinstance(spec.get('reasoning_efforts'), (list, tuple)) else (),
                 placement=dict(spec.get('placement') or {}),
                 raw=dict(spec),
+                max_output_tokens=spec.get('max_output_tokens'),
+                supports_vision=spec.get('supports_vision'),
             )
         bundles = {
             name: list(members or [])
@@ -496,14 +507,14 @@ class Catalog:
             if 'external' in ep.raw:
                 errors.extend(external_errors(ep.name, ep.raw, ep.raw.get('external')))
                 continue
-            if ep.engine == VLLM:
+            if ep.engine in OPENAI_SERVER_ENGINES:
                 if not ep.model:
                     errors.append(
-                        f"endpoint '{ep.name}' (vllm) needs a 'model'"
+                        f"endpoint '{ep.name}' ({ep.engine}) needs a 'model'"
                     )
                 elif ep.model not in self.models:
                     errors.append(
-                        f"endpoint '{ep.name}' (vllm) references unknown "
+                        f"endpoint '{ep.name}' ({ep.engine}) references unknown "
                         f"model '{ep.model}'"
                     )
             elif ep.engine == OLLAMA:
@@ -524,10 +535,34 @@ class Catalog:
                 errors.append(
                     f"endpoint '{ep.name}' has unknown engine '{ep.engine}'"
                 )
+            if ep.supports_vision is not None:
+                from ..vision import projector_disabled
+                if (type(ep.supports_vision) is not bool
+                        or ep.engine not in OPENAI_SERVER_ENGINES or ep.protocol != 'chat'):
+                    errors.append(f"endpoint '{ep.name}': supports_vision must be a boolean "
+                                  'on an OpenAI-compatible chat endpoint')
+                elif (ep.supports_vision and ep.engine == 'llama.cpp'
+                      and projector_disabled(ep.runtime)):
+                    errors.append(f"endpoint '{ep.name}': supports_vision conflicts with --no-mmproj")
+            if ep.max_output_tokens is not None:
+                limit = ep.max_output_tokens
+                window = effective_max_model_len(ep.runtime)
+                if (ep.engine not in OPENAI_SERVER_ENGINES
+                        or type(limit) is not int or limit <= 0):
+                    errors.append(
+                        f"endpoint '{ep.name}': max_output_tokens must be a positive "
+                        'integer on a managed OpenAI-compatible endpoint'
+                    )
+                elif type(window) is int and limit > window:
+                    errors.append(
+                        f"endpoint '{ep.name}': max_output_tokens ({limit}) exceeds "
+                        f'the context window ({window})'
+                    )
             if 'reasoning_efforts' in ep.raw:
                 levels = ep.raw['reasoning_efforts']
-                allowed = {'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'}
-                if (ep.engine != VLLM or ep.protocol != 'chat'
+                from .reasoning import EFFORT_LEVELS
+                allowed = EFFORT_LEVELS
+                if (ep.engine not in OPENAI_SERVER_ENGINES or ep.protocol != 'chat'
                     or not isinstance(levels, list) or not levels
                     or any(not isinstance(v, str) or v not in allowed for v in levels)
                     or len(set(levels)) != len(levels)):
@@ -535,7 +570,7 @@ class Catalog:
                         f"endpoint '{ep.name}': reasoning_efforts must be a nonempty "
                         'list of distinct OpenAI reasoning effort levels '
                         '(none, minimal, low, medium, high, xhigh, max) '
-                        'on a vllm chat endpoint; declare only levels your template supports'
+                        'on a managed OpenAI-compatible chat endpoint; declare only levels your template supports'
                     )
             errors.extend(_placement_errors(ep))
             errors.extend(_runtime_errors(ep))
@@ -607,8 +642,8 @@ class Catalog:
         if ep.external is not None:
             return ResolvedEndpoint(ep.name, ep.protocol, ep.external)
         share = sharing or ep.sharing
-        if ep.engine == VLLM:
-            request = self._resolve_vllm(ep, share)
+        if ep.engine in OPENAI_SERVER_ENGINES:
+            request = self._resolve_openai_server(ep, share)
         elif ep.engine == OLLAMA:
             request = self._resolve_ollama(ep, share)
         else:
@@ -634,7 +669,7 @@ class Catalog:
     #: The name from before :meth:`resolve_requests`; kept for its callers.
     resolve_names = resolve_requests
 
-    def _resolve_vllm(
+    def _resolve_openai_server(
         self, ep: EndpointSpec, sharing: str
     ) -> EndpointRequest:
         model = self.models[ep.model]
@@ -658,6 +693,7 @@ class Catalog:
             gpu_indices=gpu_indices,
             launch=launch_identity(rt),
         )
+        structural['engine'] = ep.engine
         from .serving_policy import identity
         scaling = identity(rt)
         if scaling:
@@ -669,7 +705,7 @@ class Catalog:
         if rt.get('max_model_len') is not None:
             capacity['max_model_len'] = rt['max_model_len']
         spec = {
-            'engine': VLLM,
+            'engine': ep.engine,
             'hf_model_id': model.hf_model_id,
             'served_model_name': served_name,
             # Model-level serving knobs: they are part of the compat key above
@@ -689,7 +725,7 @@ class Catalog:
             # enforce them. Only set when non-empty so existing catalogs keep
             # byte-identical specs.
             spec['placement'] = dict(ep.placement)
-        served = {
+        served: dict[str, Any] = {
             'served_model_name': served_name,
             'hf_model_id': model.hf_model_id,
             'protocol': ep.protocol,
@@ -699,11 +735,15 @@ class Catalog:
             # alias instead of re-deriving it from the deployment later.
             'max_input_tokens': effective_max_model_len(rt),
         }
+        if ep.max_output_tokens is not None:
+            served['max_output_tokens'] = ep.max_output_tokens
+        if ep.supports_vision is not None:
+            served['supports_vision'] = ep.supports_vision
         if ep.reasoning_efforts:
             served['reasoning_efforts'] = list(ep.reasoning_efforts)
         return EndpointRequest(
             endpoint=ep.name,
-            engine=VLLM,
+            engine=ep.engine,
             structural=structural,
             capacity=capacity,
             sharing=sharing,
