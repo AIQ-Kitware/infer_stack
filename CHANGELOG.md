@@ -2,6 +2,15 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Private agent generation replay (experimental)
+
+- Add opt-in `experiment replay record`, `inspect`, and `run` for streaming
+  chat request capture and paired sampler/template experiments. Record
+  repetition heuristics, tool-call observations and reported token usage
+  separately from the portable benchmark ledger. Use a dedicated private
+  experimental storage root, payload budget, and lazy-loaded research modules.
+  Never execute generated tool calls or change serving defaults.
+
 ### Qwen4 196k Q8 vision and clickable benchmark artifacts
 
 - Bundle the measured `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision`

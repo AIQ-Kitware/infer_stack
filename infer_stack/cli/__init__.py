@@ -44,6 +44,7 @@ from .commands_kube import KubeModalCLI
 from .commands_ledger import LedgerModalCLI
 from .commands_images import ImageModalCLI
 from .commands_benchmark import BenchmarkModalCLI
+from .commands_experiment import ExperimentModalCLI
 from .commands_usage import UsageCLI
 from .commands_server import OperationsCLI, ServerCLI
 from .commands_leasing import (
@@ -149,6 +150,7 @@ class ManageCLI(kw.ModalCLI):
     leases = LeasesCLI
     usage = UsageCLI
     benchmark = BenchmarkModalCLI
+    experiment = ExperimentModalCLI  # opt-in research; implementations loaded on demand
     server = ServerCLI
     operations = OperationsCLI
     ledger = LedgerModalCLI

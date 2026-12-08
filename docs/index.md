@@ -32,6 +32,11 @@ remains the complete flag reference.
 | [Reasoning effort](reasoning-effort.md) | Configuring reasoning controls for HyperQwen and pi |
 | [Slurm compatibility](slurm-compatibility.md) | Using infer-stack within job-managed GPU allocations |
 
+## Opt-in experiments
+
+- [Private agent replay experiments](agent-replay.md): capture reasoning loops
+  and compare decoding settings in a separate research process and storage root.
+
 ## Model-specific recipes
 
 - [Inkling 2 Mini via Maya on RTX 3090](maya-inkling-mini.md)

@@ -25,3 +25,6 @@ e2e-report-*/
 
 benchmark-*
 [0-9][0-9][0-9][0-9]*
+
+# Optional local experimental output (may contain source code and secrets)
+private-experiments/
