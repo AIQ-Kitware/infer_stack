@@ -222,6 +222,22 @@ def _resolve_assume_yes(config, *, interactive: bool) -> bool:
     return not (answerable and sys.stdout.isatty())
 
 
+def _resolve_gateway_images() -> dict[str, str]:
+    """Optional host setting, captured by the existing recovery profile.
+
+    Leave other infrastructure and per-endpoint engine images alone. A YAML
+    null restores the bundled pin without requiring a config-file edit.
+    """
+    from ..paths import get_setting
+
+    image = get_setting('litellm_image')
+    if image is None:
+        return {}
+    if not isinstance(image, str) or not image.strip():
+        raise SystemExit('litellm_image must be a nonempty image reference or null')
+    return {'litellm': image.strip()}
+
+
 def _make_backend(config, *, interactive: bool = False):
     from ..paths import get_setting
 
@@ -244,6 +260,7 @@ def _make_backend(config, *, interactive: bool = False):
     if name in (None, '', 'null', 'dry-run'):
         return NullBackend()
     if name == 'compose':
+        images = _resolve_gateway_images()
         rp_enabled, rp_port, rp_config = _resolve_reverse_proxy(config)
         # Best-effort catalog so the LiteLLM gateway gets a static superset route
         # table (one route per catalog endpoint) and is never recreated as models
@@ -256,6 +273,7 @@ def _make_backend(config, *, interactive: bool = False):
             catalog = None  # no catalog -> legacy per-deployment gateway config
         return ComposeBackend(
             state_dir=data_root() / 'leasing' / 'compose',
+            images=images,
             # None => the backend detects lazily on first placement, so no verb
             # (and especially not the TUI's first frame) blocks on the
             # nvidia-smi subprocess at construction time.
@@ -276,12 +294,14 @@ def _make_backend(config, *, interactive: bool = False):
 
         def make_gateway(placement: str):
             """The LiteLLM front door for a placement: 'host' or 'cluster'."""
+            images = _resolve_gateway_images()
             if placement == 'cluster':
                 from ..backends.kubeai import _default_kubectl_run
                 from ..backends.kubeai_gateway import DEFAULT_NODE_PORT, ClusterGateway
 
                 return ClusterGateway(
                     state_dir=data_root() / 'leasing' / 'kubeai-cluster-gateway',
+                    images=images,
                     namespace=get_setting('kubeai_namespace') or 'kubeai',
                     kubeconfig=get_setting('kubeconfig') or None,
                     run=_default_kubectl_run,
@@ -299,6 +319,7 @@ def _make_backend(config, *, interactive: bool = False):
             rp_enabled, rp_port, rp_config = _resolve_reverse_proxy(config)
             return ComposeBackend(
                 state_dir=data_root() / 'leasing' / 'kubeai-gateway',
+                images=images,
                 inventory={'gpu_count': 0, 'gpus': []},
                 project='infer-stack-gateway',
                 litellm=True,

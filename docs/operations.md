@@ -30,6 +30,52 @@ the affected stack is quiescent. `infer-stack config publish` is an advanced
 pre-seeding/preview tool for multi-catalog operators, not a required fourth
 step. See [ADR 0001](adr/0001-user-config-is-authoritative.md).
 
+### Select a LiteLLM gateway version
+
+Use a full image reference rather than editing infer-stack's bundled pin.
+The setting is optional, applies to the managed Compose or KubeAI gateway
+(on the host or in the cluster), and is preserved by `config init` unless
+`--fresh` is requested. It does not affect model-engine images.
+
+```bash
+# Example pinned LTS candidate; pre-pull on a Compose gateway host while idle
+# or before the planned gateway change (not necessary for a cluster gateway).
+IMAGE=ghcr.io/berriai/litellm:v1.108.26
+docker pull "$IMAGE"
+infer-stack config set litellm_image "$IMAGE"
+infer-stack config get litellm_image
+infer-stack leases
+# After all workloads have finished, release their leases normally, then:
+infer-stack evict --all
+infer-stack acquire NAME
+```
+
+Use the normal release procedure for each job; do not release another job's
+lease to force an upgrade. The next acquire when there are no active leases
+or resident deployments adopts the new image automatically, retaining the
+published catalog union. The existing recovery snapshot continues to govern
+resident workloads; ordinary `apply` is not a forced profile update. A
+quiescent `config publish` also adopts the new image, but if you have seeded
+several catalogs, supply their full union explicitly to that command.
+
+On a Compose host, verify the running image (not just the configured override):
+
+```bash
+docker ps --filter label=com.docker.compose.service=litellm \
+    --format '{{.Names}} {{.Image}}'
+```
+
+Expect a gateway restart at the adoption boundary. The managed URL, keys and
+bind-mounted state are not reset. If using dynamic routing with Postgres,
+back up its database before upgrading; a previous image may be incompatible
+with database migrations performed by a newer LiteLLM release.
+
+To restore the bundled image, use `infer-stack config set litellm_image null`
+and repeat the normal quiescent adoption procedure. Setting the same explicit
+old tag is also possible. `config get` displays the persisted override, not
+necessarily the image in the running container. Prefer explicit version tags
+(or digests) to mutable tags such as `latest` for reproducible experiments.
+
 ### Run a command with a lease
 
 ```bash

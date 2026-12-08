@@ -66,6 +66,29 @@ def test_first_mutation_freezes_the_invocation_settings(tmp_path):
     assert ledger.profile() == profile
 
 
+def test_gateway_image_adopts_only_after_quiescence(tmp_path):
+    """Changing a gateway pin is ordinary global settings drift, not live apply."""
+    a = Catalog.from_dict(cat('alpha'))
+    b = Catalog.from_dict(cat('beta'))
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, catalog=a, docker=docker)
+    first = ctl.acquire('x', a.resolve_names(['alpha']), wait=False)
+    original = ledger.profile()['images']['litellm']
+    images = {**IMAGES, 'litellm': 'litellm:upgrade'}
+
+    _, later = controller(tmp_path, catalog=b, images=images, docker=docker)
+    second = later.acquire('y', b.resolve_names(['beta']), wait=False)
+    assert ledger.profile()['images']['litellm'] == original
+    assert compose(later)['services']['litellm']['image'] == original
+    later.release_leases([first.lease.id, second.lease.id], evict=True)
+
+    _, after = controller(tmp_path, catalog=a, images=images, docker=docker)
+    after.acquire('z', a.resolve_names(['alpha']), wait=False)
+    assert ledger.profile()['images']['litellm'] == images['litellm']
+    assert compose(after)['services']['litellm']['image'] == images['litellm']
+    assert set(after.backend.catalog.endpoints) == {'alpha', 'beta'}
+
+
 def test_drift_is_warned_once(tmp_path):
     from infer_stack._log import logger
 

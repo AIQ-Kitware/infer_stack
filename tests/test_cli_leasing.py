@@ -484,6 +484,48 @@ def test_kubeai_backend_constructs(env, monkeypatch, tmp_path):
     assert be.state_dir == tmp_path / 'leasing' / 'kubeai'
 
 
+@pytest.mark.parametrize('backend,placement', [
+    ('compose', None), ('kubeai', 'host'), ('kubeai', 'cluster'),
+])
+def test_litellm_image_setting(backend, placement, capsys):
+    """All managed front doors consume the same optional durable setting."""
+    from infer_stack.cli.commands_leasing import _make_backend
+    from infer_stack.cli.commands_meta import ConfigGetCLI, ConfigSetCLI
+    from infer_stack.config import PINNED_IMAGES
+
+    cfg = SimpleNamespace(backend=backend, yes=True)
+    if placement:
+        assert ConfigSetCLI.main(argv=['kubeai_gateway', placement]) == 0
+
+    def gateway():
+        be = _make_backend(cfg)
+        return be if backend == 'compose' else be.gateway
+
+    assert gateway().images == PINNED_IMAGES
+    image = 'ghcr.io/berriai/litellm:v1.108.26'
+    capsys.readouterr()
+    assert ConfigSetCLI.main(argv=['litellm_image', image]) == 0
+    assert 'warning:' not in capsys.readouterr().out
+    assert ConfigGetCLI.main(argv=['litellm_image']) == 0
+    assert capsys.readouterr().out.strip() == image
+    front = gateway()
+    assert front.images == {**PINNED_IMAGES, 'litellm': image}
+    profile = front.render_profile()
+    assert (profile['image'] if placement == 'cluster'
+            else profile['images']['litellm']) == image
+    assert ConfigSetCLI.main(argv=['litellm_image', 'null']) == 0
+    assert gateway().images == PINNED_IMAGES
+
+
+def test_litellm_image_rejects_non_string_setting(capsys):
+    from infer_stack.cli.commands_leasing import _make_backend
+    from infer_stack.cli.commands_meta import ConfigSetCLI
+
+    ConfigSetCLI.main(argv=['litellm_image', 'true'])
+    with pytest.raises(SystemExit, match='litellm_image.*image reference or null'):
+        _make_backend(SimpleNamespace(backend='compose', yes=True))
+
+
 def test_unknown_endpoint_errors(env):
     with pytest.raises(SystemExit):
         AcquireCLI.main(argv=['ghost', *_base(env)])

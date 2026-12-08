@@ -441,9 +441,14 @@ _SETTINGS: tuple[_Setting, ...] = (
 # Keys the leasing world actually honors (others are allowed but warned about).
 # `config init` prompts for and persists exactly these.
 KNOWN_SETTINGS = {s.key: s.help for s in _SETTINGS}
-# Backend-specific keys `config init` does not prompt for but `config set`
-# recognizes without a warning (see docs/kubeai-backend.md).
+# Optional and backend-specific keys `config init` does not prompt for but
+# `config set` recognizes without a warning (see docs/operations.md and
+# docs/kubeai-backend.md).
 BACKEND_SETTINGS = {
+    'litellm_image': (
+        'Override the managed LiteLLM gateway image (full image reference). '
+        'Null restores the bundled pin. Adopted at the normal quiescence boundary.'
+    ),
     'postgres_dsn_file': 'Private PostgreSQL authority DSN file; install infer-stack[postgres]. Default is local SQLite.',
     'server_url': 'Canonical infer-stack control API URL for remote client verbs.',
     'server_token_file': 'Private client control credential file path.',

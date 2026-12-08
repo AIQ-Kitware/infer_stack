@@ -2,6 +2,12 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Configurable LiteLLM gateway image
+
+- Honor optional `config set litellm_image IMAGE` for Compose and both KubeAI
+  gateway placements. Null restores the bundled pin; the existing recovery
+  profile defers global image changes until the stack is quiescent.
+
 ### Private agent generation replay (experimental)
 
 - Add opt-in `experiment replay record`, `inspect`, and `run` for streaming
