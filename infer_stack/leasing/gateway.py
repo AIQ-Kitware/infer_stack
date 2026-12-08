@@ -39,7 +39,7 @@ from .naming import (
 from .residency import ENGINE_LABEL
 from .profile import ProfileMismatch
 from .routes import GatewayRoute, route_table
-from .reasoning import deployment_declared_efforts
+from .reasoning import deployment_declared_efforts, parse_efforts
 
 LITELLM_CONTAINER_PORT = 4000
 LITELLM_CONFIG_FILENAME = 'litellm_config.yaml'
@@ -392,6 +392,8 @@ def remembered_rows(
                 row['max_output_tokens'] = route.max_output_tokens
             if route.supports_vision is not None:
                 row['supports_vision'] = route.supports_vision
+            if route.reasoning_efforts:
+                row['reasoning_efforts'] = list(route.reasoning_efforts)
             rows[route.alias] = row
     return {alias: row for alias, row in rows.items() if alias not in defined}
 
@@ -424,7 +426,7 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
             origin='registry',
             max_input_tokens=_remembered_context(row),
             max_output_tokens=_output_limit(row.get('max_output_tokens')),
-            reasoning_efforts=tuple(row.get('reasoning_efforts') or ()),
+            reasoning_efforts=parse_efforts(row.get('reasoning_efforts')) or (),
             supports_vision=declared_vision(row.get('supports_vision')))
     if engine == 'ollama':
         host = row.get('host') or name
@@ -437,6 +439,7 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
         return GatewayRoute(name, 'openai', row.get('served') or name,
                             str(row['api_base']), origin='registry',
                             max_input_tokens=_remembered_context(row),
+                            reasoning_efforts=parse_efforts(row.get('reasoning_efforts')) or (),
                             max_output_tokens=_output_limit(row.get('max_output_tokens')),
                             supports_vision=declared_vision(row.get('supports_vision')))
     return None
@@ -455,7 +458,8 @@ def upstream_route(deployment_id: str, endpoint: str, served: str,
                    api_base: str,
                    max_input_tokens: int | None = None,
                    max_output_tokens: int | None = None,
-                   supports_vision: bool | None = None) -> GatewayRoute:
+                   supports_vision: bool | None = None,
+                   reasoning_efforts: tuple[str, ...] = ()) -> GatewayRoute:
     """A dynamic route to a server this project does not run (a KubeAI Model),
     with the same deterministic id as a Compose engine's dynamic route.
 
@@ -467,7 +471,8 @@ def upstream_route(deployment_id: str, endpoint: str, served: str,
                         route_id=_route_id(deployment_id, endpoint),
                         max_input_tokens=max_input_tokens,
                         max_output_tokens=max_output_tokens,
-                        supports_vision=supports_vision)
+                        supports_vision=supports_vision,
+                        reasoning_efforts=reasoning_efforts)
 
 
 def _dump_route_registry(registry: dict[str, Any]) -> str:

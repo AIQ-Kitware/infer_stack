@@ -833,7 +833,9 @@ class KubeaiBackend(ConvergeScaffold):
                                 max_input_tokens=effective_max_model_len(
                                     request.spec.get('runtime')),
                                 max_output_tokens=request.served.get('max_output_tokens'),
-                                supports_vision=request.served.get('supports_vision'))
+                                supports_vision=request.served.get('supports_vision'),
+                                reasoning_efforts=tuple(
+                                    request.served.get('reasoning_efforts') or ()))
 
         return catalog_routes(catalog, managed)
 
@@ -866,6 +868,7 @@ class KubeaiBackend(ConvergeScaffold):
             upstream_route,
         )
         from ..leasing.routes import GatewayRoute, route_table
+        from ..leasing.reasoning import deployment_declared_efforts
 
         if self.gateway is None:
             return [], []
@@ -879,7 +882,9 @@ class KubeaiBackend(ConvergeScaffold):
                                max_output_tokens=deployment_route_max_output_tokens(
                                    by_id[gid], endpoint, catalog=self.catalog),
                                supports_vision=deployment_route_supports_vision(
-                                   by_id[gid], endpoint, catalog=self.catalog))
+                                   by_id[gid], endpoint, catalog=self.catalog),
+                               reasoning_efforts=deployment_declared_efforts(
+                                   by_id[gid], endpoint, self.catalog))
                 for name, gid in sorted(rendered.models.items())
                 for endpoint in sorted(by_id[gid].served)
             ]
@@ -908,7 +913,10 @@ class KubeaiBackend(ConvergeScaffold):
                 supports_vision=(
                     deployment_route_supports_vision(
                         deployment, alias, catalog=self.catalog)
-                    if deployment is not None else None)))
+                    if deployment is not None else None),
+                reasoning_efforts=(
+                    deployment_declared_efforts(deployment, alias, self.catalog)
+                    if deployment is not None else ())))
         return route_table(catalog, models), []
 
     def _set_front_door(self, desired, rendered: RenderedModels) -> None:

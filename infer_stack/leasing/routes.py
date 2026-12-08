@@ -110,6 +110,10 @@ class GatewayRoute:
             model_info['infer_stack_supports_vision'] = self.supports_vision
         if self.reasoning_efforts:
             model_info['supports_reasoning'] = True
+            # This native-level declaration also opts into LiteLLM's
+            # deployment-specific rounding (up by default on the bundled
+            # image). Keep the actual levels, not the normalized client set.
+            # Older image overrides may only advertise/forward these levels.
             model_info['reasoning_effort_levels'] = list(self.reasoning_efforts)
         if model_info:
             entry['model_info'] = model_info

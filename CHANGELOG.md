@@ -22,6 +22,17 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
   experimental storage root, payload budget, and lazy-loaded research modules.
   Never execute generated tool calls or change serving defaults.
 
+### Reasoning compatibility across gateway protocols
+
+- Pin LiteLLM v1.112.3 for capability-based reasoning-effort normalization
+  and reasoning-stream translation. Keep explicit image overrides available.
+- Preserve native reasoning declarations on KubeAI routes and remembered
+  upstream aliases. Reuse the existing per-alias metadata and gateway policy
+  rather than adding request rewriting or new engine flags.
+- Add an explicit live diagnostic for Chat Completions and Messages reasoning
+  streams and JSON responses, including unsupported effort spellings and
+  Anthropic thinking budgets.
+
 ### Qwen4 196k Q8 vision and clickable benchmark artifacts
 
 - Bundle the measured `qwen4-35b-a3b-unsloth-iq4-xs-196k-q8-eager-vision`
