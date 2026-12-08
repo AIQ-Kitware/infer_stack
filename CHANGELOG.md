@@ -6,7 +6,12 @@ We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
 - Honor optional `config set litellm_image IMAGE` for Compose and both KubeAI
   gateway placements. Null restores the bundled pin; the existing recovery
-  profile defers global image changes until the stack is quiescent.
+  profile defers automatic global image changes until the stack is quiescent.
+- Add `config status` to distinguish configured and effective images, and
+  `config apply` to explicitly adopt just the gateway image through the
+  existing approval and selective reconciliation path. Retain live leases
+  and healthy model containers; require `--force` for active leases and
+  explicit re-approval to supersede a pending publication.
 
 ### Private agent generation replay (experimental)
 

@@ -2498,7 +2498,8 @@ def _print_health(health: dict) -> None:
                      '(`infer-stack gc --orphans`)')
     if health.get('profile_drift'):
         lines.append('settings differ from the active recovery snapshot: '
-                     + ', '.join(health['profile_drift']))
+                     + ', '.join(health['profile_drift'])
+                     + ' (`infer-stack config status` explains pending settings)')
     for lease_id in health.get('expired_unswept') or []:
         lines.append(f'expired (not yet reclaimed): {lease_id}')
     if lines:
@@ -3192,6 +3193,105 @@ class RoutesSeedCLI(_ApprovalMixin):
                   + (f': {", ".join(sorted(done.added) + updated)}'
                      if done.added or updated else ''))
         return 3 if rec.publication_pending else 0
+
+
+class ConfigStatusCLI(_LeasingCommonMixin):
+    """Show configured versus effective gateway image and deferred settings."""
+
+    __command__ = 'status'
+    json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        config = cls.cli(argv=argv, data=kwargs)
+        status = _open_controller(config).config_status()
+        if config.json:
+            print(json.dumps(status, indent=2))
+            return 0
+        print('LiteLLM image:')
+        print(f'  configured: {status["configured_image"] or "(no managed gateway)"}')
+        print(f'  effective:  {status["effective_image"] or "(none published)"}')
+        if not status['published']:
+            print('  no active recovery profile; the next acquire or stack up adopts settings')
+        elif status['publication_pending']:
+            print('  publication pending; run `infer-stack apply` to retry it')
+            if status['gateway_image_change']:
+                force = ' --force' if status['active_leases'] else ''
+                print(f'  to replace the pending image: `infer-stack config apply --replace-pending{force}`')
+        elif status['blocked']:
+            print(f'  cannot apply image: {status["blocked"]}')
+        elif status['gateway_image_change']:
+            force = ' --force' if status['active_leases'] else ''
+            print(f'  image change pending: `infer-stack config apply{force}`')
+            print('  gateway restart; loaded models and leases retained in a healthy stack')
+        else:
+            print('  image configuration is up to date')
+        if status['other_settings']:
+            print('Other deferred render settings: ' + ', '.join(status['other_settings']))
+            print('  adopted by acquire at quiescence, not by the gateway-image update')
+        print(f'Active leases: {status["active_leases"]}')
+        print('Effective means the published render configuration, not runtime health.')
+        return 0
+
+
+class ConfigApplyCLI(_ApprovalMixin):
+    """Apply the configured LiteLLM image without unloading healthy models.
+
+    Only the image is adopted; other settings and catalog definitions follow
+    their usual lifecycle. The gateway restarts, so in-flight requests may be
+    interrupted. --force explicitly permits this with active leases.
+    """
+
+    __command__ = 'apply'
+    force = kw.Value(False, isflag=True, help='Allow a gateway restart with active leases.')
+    replace_pending = kw.Value(
+        False, isflag=True, alias=['replace-pending'],
+        help='Re-approve and apply the entire pending publication with a different image.',
+    )
+    wait = kw.Value(True, isflag=True, help='Wait for the gateway to accept its key.')
+    json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing.backend import ConvergeAborted
+        from ..leasing.profile import ProfileMismatch
+
+        config = cls.cli(argv=argv, data=kwargs)
+        controller = _open_controller(config, interactive=True)
+        try:
+            rec = controller.apply_gateway_image(
+                force=bool(config.force), replace_pending=bool(config.replace_pending),
+            )
+        except ProfileMismatch as ex:
+            raise SystemExit(f'config apply: {ex}') from ex
+        except ConvergeAborted as ex:
+            raise SystemExit('aborted: render declined; inspect infer-stack config status') from ex
+        status = controller.config_status()
+        ready = None
+        if rec is not None and not rec.publication_pending and config.wait:
+            front = controller.backend.front_door()
+            if front is not None:
+                ready = front.gateway_accepts(front.master_key(), wait=60.0) is True
+        if config.json:
+            print(json.dumps({**status, 'changed': rec is not None, 'ready': ready}, indent=2))
+        else:
+            if rec is None:
+                print('No gateway image change needed.' if status['published'] else
+                      'No active profile; the next acquire or stack up adopts settings.')
+            elif rec.publication_pending:
+                print('Gateway image published, runtime apply pending; retry `infer-stack apply`.')
+            else:
+                print(f'Applied LiteLLM image: {status["effective_image"]}')
+                if ready is True:
+                    print('Gateway accepts the managed key.')
+                elif ready is False:
+                    print('Gateway not ready; check `infer-stack status` and gateway logs, '
+                          'or configure the previous image and run `config apply` again.')
+            if status['other_settings']:
+                print('Other deferred settings unchanged: ' + ', '.join(status['other_settings']))
+        if rec is not None and rec.publication_pending:
+            return 3
+        return 2 if ready is False else 0
 
 
 class ConfigPublishCLI(_ApprovalMixin):

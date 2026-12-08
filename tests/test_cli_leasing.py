@@ -517,6 +517,36 @@ def test_litellm_image_setting(backend, placement, capsys):
     assert gateway().images == PINNED_IMAGES
 
 
+def test_config_status_and_apply_cli(env, monkeypatch, capsys):
+    """Exercise the public dispatch, refusal, diff approval and JSON result."""
+    from infer_stack.cli import main, commands_leasing as cl
+    from test_leasing_profile import controller, cat
+    from test_leasing_compose import FakeDocker, IMAGES
+    from infer_stack.leasing import Catalog
+
+    catalog = Catalog.from_dict(cat('alpha'))
+    docker = FakeDocker()
+    ledger, old = controller(env.tmp, catalog=catalog, docker=docker, ui=False)
+    old.acquire('owner', catalog.resolve_names(['alpha']), wait=False)
+    _, new = controller(env.tmp, catalog=catalog, docker=docker, ui=False,
+                        images={**IMAGES, 'litellm': 'litellm:upgrade'})
+    monkeypatch.setattr(cl, '_open_controller', lambda *a, **kw: new)
+    monkeypatch.setattr(new.backend.gateway, 'gateway_accepts', lambda *a, **kw: True)
+    assert main(argv=['config', 'status', '--json']) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['configured_image'] == 'litellm:upgrade'
+    assert status['effective_image'] == IMAGES['litellm']
+    with pytest.raises(SystemExit, match='--force'):
+        main(argv=['config', 'apply', '--yes'])
+    capsys.readouterr()
+    assert main(argv=['config', 'apply', '--force', '--yes', '--json']) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status['changed'] and status['ready']
+    assert status['effective_image'] == 'litellm:upgrade'
+    assert not status['publication_pending'] and status['active_leases'] == 1
+    assert ledger.profile()['images']['litellm'] == 'litellm:upgrade'
+
+
 def test_litellm_image_rejects_non_string_setting(capsys):
     from infer_stack.cli.commands_leasing import _make_backend
     from infer_stack.cli.commands_meta import ConfigSetCLI

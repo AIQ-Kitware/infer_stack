@@ -447,7 +447,7 @@ KNOWN_SETTINGS = {s.key: s.help for s in _SETTINGS}
 BACKEND_SETTINGS = {
     'litellm_image': (
         'Override the managed LiteLLM gateway image (full image reference). '
-        'Null restores the bundled pin. Adopted at the normal quiescence boundary.'
+        'Null restores the bundled pin. Use config apply, or acquire at quiescence.'
     ),
     'postgres_dsn_file': 'Private PostgreSQL authority DSN file; install infer-stack[postgres]. Default is local SQLite.',
     'server_url': 'Canonical infer-stack control API URL for remote client verbs.',
@@ -628,6 +628,9 @@ class ConfigSetCLI(_PathOverridesMixin):
         settings[config.key] = yaml.safe_load(config.value)
         path = save_settings(settings)
         print(f"set {config.key} = {settings[config.key]!r}  ({path})")
+        if config.key == 'litellm_image':
+            print('Saved; use `infer-stack config status` to compare with the effective image, '
+                  'then `infer-stack config apply` to restart the gateway.')
         return 0
 
 
@@ -699,7 +702,7 @@ class ConfigEditCLI(_PathOverridesMixin):
         return 0
 
 
-from .commands_leasing import ConfigPublishCLI  # noqa: E402
+from .commands_leasing import ConfigApplyCLI, ConfigPublishCLI, ConfigStatusCLI  # noqa: E402
 
 
 class ConfigModalCLI(kw.ModalCLI):
@@ -714,3 +717,5 @@ class ConfigModalCLI(kw.ModalCLI):
     get = ConfigGetCLI
     edit = ConfigEditCLI
     publish = ConfigPublishCLI
+    status = ConfigStatusCLI
+    apply = ConfigApplyCLI

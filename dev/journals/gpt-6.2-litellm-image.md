@@ -26,3 +26,33 @@ Added tests for settings/CLI wiring, null reset and profile freeze/adoption.
 Local sandbox is missing kwconf and ubelt; dependency installation was not
 available. The full CLI and fake-controller tests need to run on the operator's
 installed environment. No live Docker image or model compatibility was tested.
+
+## 2026-12-08 16:17:00 -0500
+
+Model: GPT-6.2; exact thinking-effort setting not exposed.
+
+The operator confirmed that full quiescence adopts the configured image, but
+asked for better UX. Add `config status` and narrowly scoped `config apply`.
+Report configured versus published effective image (not a runtime inspection),
+other deferred settings, active leases, and pending publication. Reuse the
+publication preview, approval, ledger transaction, and selective reconcile;
+replace only the gateway image in the saved profile, preserving catalogs,
+placement, leases, and other frozen settings. Active leases require explicit
+force because restarting the gateway can interrupt requests. A pending apply
+is normally resumed through the existing apply command; explicitly replacing
+a pending publication with a different image allows rollback, with the same
+render approval and pending-state recovery semantics. After a successful
+change, check that the gateway accepts the managed credential unless opted
+out. This is a readiness check, not a model generation check. No change to
+the bundled pin or general live adoption of placement-affecting settings.
+
+Verification: fake Docker tests cover live and idle warm model preservation,
+credentials, catalog union, unrelated drift, refusal, declined approval,
+interruption, and rollback; fake Kubernetes tests cover the in-cluster
+LiteLLM rollout without changing Model manifests. Focused backend run: 11
+passed. Broader filtered backend run: 199 passed, 4 skipped, 22 deselected.
+These runs used an empty ubelt import shim and disabled the unavailable
+xdoctest plugin. CLI-dependent tests could not run because kwconf is absent.
+Two Compose convergence failures also reproduce on the pre-change snapshot
+with the same shim and were excluded from the broader filtered run. No real
+Docker or Kubernetes gateway restart was tested in this environment.

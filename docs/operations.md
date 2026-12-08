@@ -38,43 +38,53 @@ The setting is optional, applies to the managed Compose or KubeAI gateway
 `--fresh` is requested. It does not affect model-engine images.
 
 ```bash
-# Example pinned LTS candidate; pre-pull on a Compose gateway host while idle
-# or before the planned gateway change (not necessary for a cluster gateway).
-IMAGE=ghcr.io/berriai/litellm:v1.108.26
-docker pull "$IMAGE"
-infer-stack config set litellm_image "$IMAGE"
-infer-stack config get litellm_image
-infer-stack leases
-# After all workloads have finished, release their leases normally, then:
-infer-stack evict --all
-infer-stack acquire NAME
+infer-stack config set litellm_image ghcr.io/berriai/litellm:v1.108.26
+infer-stack config status
+infer-stack config apply
 ```
 
-Use the normal release procedure for each job; do not release another job's
-lease to force an upgrade. The next acquire when there are no active leases
-or resident deployments adopts the new image automatically, retaining the
-published catalog union. The existing recovery snapshot continues to govern
-resident workloads; ordinary `apply` is not a forced profile update. A
-quiescent `config publish` also adopts the new image, but if you have seeded
-several catalogs, supply their full union explicitly to that command.
+`config status` compares the configured image (including the bundled default)
+with the effective recovery profile, identifies any pending publication and
+reports other deferred render settings. Add `--json` for scripts. The
+ordinary `config get` still prints only the persisted setting.
 
-On a Compose host, verify the running image (not just the configured override):
+`config apply` explicitly adopts **only** the new gateway image, shows the
+normal render diff, and uses the existing selective apply path. It retains
+leases, allocations, catalog unions, routes, keys and healthy model containers.
+It does not evict models or adopt unrelated settings. Normal reconciliation
+can still repair pre-existing runtime drift. The gateway restarts, so stop
+sending requests during this change. With active leases, explicitly permit
+that interruption with `infer-stack config apply --force` (no need to release
+leases). Use `--yes` to approve the diff noninteractively and `--no-wait` to
+skip the post-apply gateway authentication check. The normal backend handles
+image pulls. A separate `docker pull` in advance is optional on Compose.
+
+Without an existing profile, the next acquire or `stack up` adopts settings
+normally. Other global settings still require quiescence; a normal acquire
+then adopts them while retaining the published catalog union. Ordinary
+`infer-stack apply` reconciles the existing profile, not newly configured
+settings. Backend/cluster/placement changes are not gateway image upgrades.
+The advanced `config publish` is still available for explicit catalog seeding.
+
+On a Compose host, verify the running image (the effective profile is desired
+configuration, not a health or runtime-image observation):
 
 ```bash
 docker ps --filter label=com.docker.compose.service=litellm \
     --format '{{.Names}} {{.Image}}'
 ```
 
-Expect a gateway restart at the adoption boundary. The managed URL, keys and
-bind-mounted state are not reset. If using dynamic routing with Postgres,
-back up its database before upgrading; a previous image may be incompatible
-with database migrations performed by a newer LiteLLM release.
+To restore the bundled pin, use `infer-stack config set litellm_image null`
+and `infer-stack config apply` (add `--force` if needed). To restore an earlier
+custom image, set its explicit reference instead. If an upgrade left a pending
+publication, `infer-stack apply` retries it; to recover with a different image,
+set that image and run `infer-stack config apply --replace-pending` (add
+`--force` for active leases). This re-approves the entire pending render,
+including any other staged changes, rather than discarding those changes.
 
-To restore the bundled image, use `infer-stack config set litellm_image null`
-and repeat the normal quiescent adoption procedure. Setting the same explicit
-old tag is also possible. `config get` displays the persisted override, not
-necessarily the image in the running container. Prefer explicit version tags
-(or digests) to mutable tags such as `latest` for reproducible experiments.
+Back up the LiteLLM database before changing versions in dynamic-routing mode:
+an older image may be incompatible with migrations performed by a newer one.
+Prefer explicit version tags or digests to mutable tags for reproducibility.
 
 ### Run a command with a lease
 

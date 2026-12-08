@@ -89,6 +89,172 @@ def test_gateway_image_adopts_only_after_quiescence(tmp_path):
     assert set(after.backend.catalog.endpoints) == {'alpha', 'beta'}
 
 
+def test_config_apply_keeps_live_model_and_catalog_union(tmp_path):
+    """The real fake-Docker converge must retain the exact model container."""
+    a = Catalog.from_dict(cat('alpha'))
+    b = Catalog.from_dict(cat('beta'))
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, catalog=a, docker=docker, ui=False)
+    first = ctl.acquire('x', a.resolve_names(['alpha']), wait=False)
+    _, ctl2 = controller(tmp_path, catalog=b, docker=docker, ui=False)
+    second = ctl2.acquire('y', b.resolve_names(['beta']), wait=False)
+    before = ledger.profile()
+    leases_before = ledger.status()
+    old_ids = {c['service']: cid for cid, c in docker.containers.items()}
+    old_key = ctl2.backend.gateway.master_key()
+    old_routes = (ctl2.backend.state_dir / 'litellm_config.yaml').read_bytes()
+    old_started = len(docker.started)
+    images = {**IMAGES, 'litellm': 'litellm:upgrade', 'vllm': 'vllm:future'}
+    _, later = controller(tmp_path, catalog=a, images=images, docker=docker, ui=True)
+    status = later.config_status()
+    assert status['configured_image'] == 'litellm:upgrade'
+    assert status['effective_image'] == IMAGES['litellm']
+    assert status['gateway_image_change'] and status['active_leases'] == 2
+    assert set(status['other_settings']) == {'images', 'ui'}
+    with pytest.raises(ProfileMismatch, match='--force'):
+        later.apply_gateway_image()
+    assert ledger.profile() == before and ledger.publication_pending() is None
+    rec = later.apply_gateway_image(force=True)
+    assert rec is not None and not rec.publication_pending
+    assert ledger.status() == leases_before
+    assert ledger.get_lease(first.lease.id).state == 'active'
+    assert ledger.get_lease(second.lease.id).state == 'active'
+    assert ledger.profile() == {**before, 'images': {**before['images'], 'litellm': 'litellm:upgrade'}}
+    assert compose(later)['services']['litellm']['image'] == 'litellm:upgrade'
+    assert later.backend.gateway.master_key() == old_key
+    assert (later.backend.state_dir / 'litellm_config.yaml').read_bytes() == old_routes
+    new_ids = {c['service']: cid for cid, c in docker.containers.items()}
+    assert new_ids['litellm'] != old_ids.pop('litellm')
+    assert {k: v for k, v in new_ids.items() if k != 'litellm'} == old_ids
+    assert docker.started[old_started:] == [['litellm']]
+    assert later.config_status()['other_settings'] == ['images', 'ui']
+    assert later.apply_gateway_image() is None
+    assert docker.started[old_started:] == [['litellm']]
+
+
+def test_config_apply_keeps_idle_warm_model_and_can_rollback(tmp_path):
+    a = Catalog.from_dict(cat('alpha', reclaim={'policy': 'keep-warm'}))
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, catalog=a, docker=docker, ui=False)
+    out = ctl.acquire('x', a.resolve_names(['alpha']), wait=False)
+    ctl.release(out.lease.id)
+    model_ids = {cid for cid, c in docker.containers.items() if c['service'] != 'litellm'}
+    assert model_ids
+    for image in ('litellm:upgrade', IMAGES['litellm']):
+        _, later = controller(tmp_path, catalog=a, docker=docker, ui=False,
+                              images={**IMAGES, 'litellm': image})
+        rec = later.apply_gateway_image()  # no active lease, no --force
+        assert rec is not None and not rec.publication_pending
+        assert compose(later)['services']['litellm']['image'] == image
+        assert {cid for cid, c in docker.containers.items()
+                if c['service'] != 'litellm'} == model_ids
+
+
+def test_config_apply_decline_and_pending_are_nonmutating(tmp_path, monkeypatch):
+    from infer_stack.leasing.backend import ConvergeAborted
+
+    a = Catalog.from_dict(cat('alpha'))
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, catalog=a, docker=docker)
+    ctl.acquire('x', a.resolve_names(['alpha']), wait=False)
+    before = ledger.profile()
+    _, later = controller(tmp_path, catalog=a, docker=docker,
+                          images={**IMAGES, 'litellm': 'litellm:upgrade'})
+    calls_before = len(docker.started)
+
+    def decline(planned):
+        raise ConvergeAborted('declined')
+
+    monkeypatch.setattr(later.backend, '_approve_changes', decline)
+    with pytest.raises(ConvergeAborted):
+        later.apply_gateway_image(force=True)
+    assert ledger.profile() == before and ledger.publication_pending() is None
+    assert later.backend.images['litellm'] == IMAGES['litellm']
+    assert len(docker.started) == calls_before
+    marker = ledger.mark_publication_pending(apply_requested=False)
+    with pytest.raises(ProfileMismatch, match='earlier publication is pending'):
+        later.apply_gateway_image(force=True)
+    assert ledger.profile() == before and ledger.publication_pending() == marker
+
+
+def test_config_apply_fresh_profile_does_not_start_stack(tmp_path):
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, docker=docker)
+    status = ctl.config_status()
+    assert not status['published'] and status['effective_image'] is None
+    assert ctl.apply_gateway_image() is None
+    assert ledger.profile() is None and ledger.publication_pending() is None
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_config_apply_failed_runtime_leaves_recoverable_publication(tmp_path, monkeypatch, rollback):
+    from infer_stack.leasing.backend import ApplyResult
+
+    a = Catalog.from_dict(cat('alpha'))
+    docker = FakeDocker()
+    ledger, ctl = controller(tmp_path, catalog=a, docker=docker)
+    ctl.acquire('x', a.resolve_names(['alpha']), wait=False)
+    _, later = controller(tmp_path, catalog=a, docker=docker,
+                          images={**IMAGES, 'litellm': 'litellm:upgrade'})
+    monkeypatch.setattr(later.backend, 'apply', lambda: ApplyResult(runtime=False))
+    rec = later.apply_gateway_image(force=True)
+    assert rec is not None and rec.publication_pending
+    assert ledger.profile()['images']['litellm'] == 'litellm:upgrade'
+    assert ledger.publication_pending()['approved_digest']
+    assert later.config_status()['publication_pending']
+    # Either retry the durable candidate or explicitly supersede the pending
+    # image without first having to bring up a broken version.
+    _, retry = controller(tmp_path, catalog=a, docker=docker)
+    if rollback:
+        with pytest.raises(ProfileMismatch, match='earlier publication is pending'):
+            retry.apply_gateway_image(force=True)
+        result = retry.apply_gateway_image(force=True, replace_pending=True)
+        assert result is not None and not result.publication_pending
+        assert ledger.profile()['images']['litellm'] == IMAGES['litellm']
+        assert compose(retry)['services']['litellm']['image'] == IMAGES['litellm']
+    else:
+        assert not retry.apply_now().publication_pending
+        assert compose(retry)['services']['litellm']['image'] == 'litellm:upgrade'
+    assert ledger.publication_pending() is None
+
+
+@pytest.mark.parametrize('placement', ['compose', 'kubeai-host', 'kubeai-cluster'])
+def test_gateway_image_candidate_preserves_every_other_field(placement):
+    from infer_stack.leasing.profile import gateway_image, gateway_image_candidate
+    from copy import deepcopy
+
+    compose_front = {'backend': 'compose', 'litellm': True,
+                     'images': {'litellm': 'old', 'vllm': 'engine'}, 'ui': True}
+    if placement == 'compose':
+        stored = {**compose_front, 'catalogs': [cat('alpha')]}
+    else:
+        front = (compose_front if placement == 'kubeai-host' else
+                 {'placement': 'cluster', 'image': 'old', 'node_port': 30442})
+        stored = {'backend': 'kubeai', 'namespace': 'kubeai', 'gateway': front,
+                  'catalogs': [cat('alpha')]}
+    invocation = deepcopy(stored)
+    front = invocation if placement == 'compose' else invocation['gateway']
+    if placement == 'kubeai-cluster':
+        front['image'] = 'new'
+        front['node_port'] = 30443
+    else:
+        front['images']['litellm'] = 'new'
+        front['images']['vllm'] = 'future'
+        front['ui'] = False
+    invocation['catalogs'] = [cat('beta')]
+    candidate = gateway_image_candidate(stored, invocation)
+    assert gateway_image(candidate) == 'new'
+    assert gateway_image(stored) == 'old'
+    assert gateway_image_candidate(candidate, stored) == stored
+    assert gateway_image_candidate(candidate, invocation) is None
+    if placement.startswith('kubeai'):
+        with pytest.raises(ProfileMismatch, match='namespace or kubeconfig'):
+            gateway_image_candidate(stored, {**invocation, 'namespace': 'other'})
+        with pytest.raises(ProfileMismatch, match='placement or enablement'):
+            gateway_image_candidate(stored, {**invocation, 'gateway': None})
+
+
 def test_drift_is_warned_once(tmp_path):
     from infer_stack._log import logger
 

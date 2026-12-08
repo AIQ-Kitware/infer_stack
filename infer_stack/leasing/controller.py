@@ -1273,7 +1273,8 @@ class Controller:
                 '({}); keeping those global settings frozen while workloads are '
                 'resident. Compatible catalog additions still apply now; once the '
                 'stack is quiescent, the next acquire adopts current settings '
-                'automatically.', ', '.join(deferred),
+                'automatically. See `infer-stack config status`; `config apply` '
+                'can adopt a gateway image without unloading models.', ', '.join(deferred),
             )
         return candidate if candidate != stored else None
 
@@ -1340,7 +1341,9 @@ class Controller:
                     'Current settings differ from the active recovery snapshot '
                     '({}); existing workloads continue with the frozen snapshot. '
                     'Acquire adopts compatible catalog additions automatically and '
-                    'adopts all current settings once the stack is quiescent.',
+                    'adopts all current settings once the stack is quiescent. '
+                    'See `infer-stack config status`; `config apply` can adopt a '
+                    'gateway image without unloading models.',
                     ', '.join(drift),
                 )
         if stored != self._applied_profile:
@@ -2449,6 +2452,114 @@ class Controller:
             rec = self._publish()
         return result, rec
 
+    def config_status(self) -> dict:
+        """Report resolved versus published settings, without dumping secrets.
+
+        The effective image is a recovery input, not an assertion about which
+        container is healthy/running. A pending publication is reported separately.
+        """
+        from .profile import (
+            ProfileMismatch, gateway_image, gateway_image_candidate, settings_drift,
+        )
+
+        stored = self.ledger.profile()
+        invocation = self.invocation_profile()
+        leases, _ = self.ledger.status(virtual_expiry=True)
+        candidate = None
+        blocked = None
+        if stored is not None:
+            try:
+                candidate = gateway_image_candidate(stored, invocation)
+            except ProfileMismatch as ex:
+                blocked = str(ex)
+        return {
+            'published': stored is not None,
+            'configured_backend': (invocation or {}).get('backend'),
+            'effective_backend': (stored or {}).get('backend'),
+            'configured_image': gateway_image(invocation),
+            'effective_image': gateway_image(stored),
+            'gateway_image_change': candidate is not None,
+            'blocked': blocked,
+            'other_settings': settings_drift(candidate or stored, invocation)
+                if stored is not None and invocation is not None else [],
+            'active_leases': sum(le.state == LeaseState.ACTIVE for le in leases),
+            'publication_pending': self.ledger.publication_pending() is not None,
+        }
+
+    def apply_gateway_image(
+        self, *, force: bool = False, replace_pending: bool = False,
+    ) -> ReconcileResult | None:
+        """Explicitly adopt just the configured gateway image, even when warm.
+
+        Reuse the ordinary locked preview/approval/publication path. Never
+        release leases, change allocations or publish catalogs to update a pin.
+        Other settings stay frozen. A healthy model's fingerprint is unchanged;
+        the normal reconciler can still repair independent runtime drift.
+        """
+        from .._log import logger
+        from .profile import ProfileMismatch, gateway_image, gateway_image_candidate
+
+        with self._global_lock():
+            stored = self.ledger.profile()
+            invocation = self.invocation_profile()
+            pending = self.ledger.publication_pending()
+            candidate = gateway_image_candidate(stored, invocation) if stored is not None else None
+            if pending and (not replace_pending or candidate is None):
+                raise ProfileMismatch(
+                    'an earlier publication is pending; run `infer-stack apply` to retry it. '
+                    'To change the image instead (for example, roll back a failed upgrade), '
+                    'use `config apply --replace-pending` with a different configured image'
+                )
+            if candidate is None:
+                return None  # next acquire/access adopts settings on a fresh ledger
+            if pending:
+                logger.warning('Re-approving the complete pending publication with the new '
+                               'gateway image; other staged changes will also be applied.')
+            leases, _ = self.ledger.status(virtual_expiry=True)
+            active = sum(le.state == LeaseState.ACTIVE for le in leases)
+            if active and not force:
+                raise ProfileMismatch(
+                    f'{active} active lease(s); the gateway restart may interrupt '
+                    'requests. Add `--force` to `infer-stack config apply` when safe; '
+                    'no need to release the leases or unload the models')
+            self._sync_profile(create=True)
+            logger.warning(
+                'Changing LiteLLM image {} -> {}. Gateway requests may be interrupted; '
+                'leases and model configuration are retained. Normal reconciliation '
+                'also repairs existing runtime drift.',
+                gateway_image(stored), gateway_image(candidate),
+            )
+            return self._publish_profile_locked(candidate, replace_invocation=False)
+
+    def _publish_profile_locked(self, profile: dict, *, replace_invocation: bool) -> ReconcileResult:
+        """Preview before committing profile + approval atomically, then apply.
+
+        Caller owns the publication lock and has checked the operation-specific
+        admission policy. Failure before the transaction restores in-memory
+        render inputs; failure after commit leaves the usual durable marker.
+        """
+        recovery = self.backend.recovery_profile
+        assert recovery is not None
+        previous = self._applied_profile or recovery.render_profile()
+        try:
+            recovery.use_profile(profile)
+            residency = self.backend.residency()
+            self._prepare_network(self.backend.host_runtime)
+            desired, inputs = self._admission_view(residency, virtual_expiry=True)
+            self.backend.preview(desired, inputs, approve=True)
+            self.ledger.publish_profile(
+                profile, approved_digest=self.backend.last_preview_digest)
+        except BaseException:
+            if previous is not None:
+                recovery.use_profile(previous)
+            raise
+        self._profile_error = None
+        self._applied_profile = profile
+        if replace_invocation:
+            self._invocation_profile = profile
+        self._profile_drift_warned = False
+        return self._publish()
+
     def publish_profile(self, profile: dict) -> ReconcileResult:
         """Replace the published profile and publish, while the stack is quiescent.
 
@@ -2465,7 +2576,6 @@ class Controller:
         recovery = self.backend.recovery_profile
         if recovery is None:
             raise ProfileMismatch('this backend has no publishable profile')
-        use = recovery.use_profile
         stored = self.ledger.profile()
         if stored is not None and stored.get('backend') != profile.get('backend'):
             # The quiescence check below can only see the NEW backend's
@@ -2497,29 +2607,7 @@ class Controller:
                     f'container(s) exist for {", ".join(running[:3])}; '
                     '`infer-stack evict --all` first'
                 )
-            # A PURE preview first: the real render persists append-only
-            # state (route registry, addresses), which must not happen for
-            # a candidate whose publication has not committed.
-            previous = self._applied_profile
-            use(profile)
-            try:
-                residency = self.backend.residency()
-                self._prepare_network(self.backend.host_runtime)
-                desired, inputs = self._admission_view(
-                    residency, virtual_expiry=True
-                )
-                self.backend.preview(desired, inputs, approve=True)
-            except BaseException:
-                if previous is not None:
-                    use(previous)
-                raise
-            self.ledger.publish_profile(
-                profile, approved_digest=self.backend.last_preview_digest)
-            self._profile_error = None
-            self._applied_profile = profile
-            self._invocation_profile = profile
-            self._profile_drift_warned = False
-            return self._publish()
+            return self._publish_profile_locked(profile, replace_invocation=True)
 
     def prune(self) -> tuple[int, int]:
         """Forget released/expired leases and stopped deployments, under the lock.
