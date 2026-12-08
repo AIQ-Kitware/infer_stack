@@ -53,6 +53,19 @@ def test_matrix_validation_and_private_overrides():
     assert 'PRIVATE_ENV' not in json.dumps(public)
 
 
+@pytest.mark.parametrize('key, invalid, valid', [
+    ('generation_tokens', [True, 1.5, 0, []], 128),
+    ('repeats', [False, 1.5, 0, []], 2),
+    ('timeout', [True, '1', 0, float('inf'), []], 1.5),
+    ('request_timeout', [False, '1', -1, float('nan'), []], 2.5),
+])
+def test_workload_numeric_types(key, invalid, valid):
+    for value in invalid:
+        with pytest.raises(ValueError, match=key):
+            campaign.workload_options({key: value})
+    assert campaign.workload_options({key: valid})[key] == valid
+
+
 def test_transient_admission_and_scoped_cleanup(tmp_path):
     original = Catalog.from_dict(cat('base'))
     db, ctl = controller(tmp_path, catalog=original)

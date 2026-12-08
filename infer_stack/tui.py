@@ -32,7 +32,7 @@ from __future__ import annotations
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from rich.markup import escape as escape_markup
 from textual import events, work
@@ -59,6 +59,9 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
+
+if TYPE_CHECKING:
+    from .tui_chat import ChatPane
 
 from . import __version__
 from . import cli_equivalent as cli
@@ -1925,7 +1928,7 @@ class InferStackTUI(App):
         self._api_models_wanted = names
         self._ready_endpoints = names
         try:
-            chat = self.query_one('#section-chat')
+            chat = cast('ChatPane', self.query_one('#section-chat'))
         except NoMatches:
             pass
         else:
@@ -2857,7 +2860,7 @@ class InferStackTUI(App):
         if getattr(event.tabbed_content, 'id', None) == 'top':
             if event.tabbed_content.active == 'tab-chat':
                 try:
-                    chat = self.query_one('#section-chat')
+                    chat = cast('ChatPane', self.query_one('#section-chat'))
                 except NoMatches:
                     pass  # lazy mount will initialize capabilities
                 else:

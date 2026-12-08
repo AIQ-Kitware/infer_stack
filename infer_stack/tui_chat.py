@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from rich.markdown import Markdown
 from rich.text import Text
@@ -14,6 +14,9 @@ from textual.message import Message
 from textual.widgets import Button, Collapsible, Input, Select, Static, TabbedContent, TextArea
 
 from .chat import ChatSession, ChatTurn, route_metadata, stream_chat
+
+if TYPE_CHECKING:
+    from .tui import InferStackTUI
 
 
 class ChatInput(TextArea):
@@ -71,7 +74,8 @@ class ChatTurnView(Vertical):
         else:
             return
         event.stop()
-        self.app._status('Copied message' if self.app._copy(text) else 'Clipboard unavailable')
+        app = cast('InferStackTUI', self.app)
+        app._status('Copied message' if app._copy(text) else 'Clipboard unavailable')
 
     def draw_turn(self, context: int | None = None) -> None:
         turn = self.turn
@@ -172,7 +176,8 @@ class ChatPane(Vertical):
     def sync_models(self, names: list[str]) -> None:
         if not self._chat_mounted:
             return
-        models = tuple(n for n in names if self.app._protocol_for(n) != 'completions')
+        app = cast('InferStackTUI', self.app)
+        models = tuple(n for n in names if app._protocol_for(n) != 'completions')
         if models == self.models:
             return
         self.models = models
@@ -203,7 +208,8 @@ class ChatPane(Vertical):
         if not self.models:
             self.metadata_note = ''
             return
-        base, key = self.app._litellm()
+        app = cast('InferStackTUI', self.app)
+        base, key = app._litellm()
         if not base:
             self.metadata_note = 'Gateway unavailable.'
             self._controls()
@@ -240,7 +246,8 @@ class ChatPane(Vertical):
     def _efforts(self) -> tuple[str, ...]:
         if self.model in self.metadata:
             return self.metadata[self.model]['efforts']
-        ep = self.app.catalog.endpoints.get(self.model)
+        app = cast('InferStackTUI', self.app)
+        ep = app.catalog.endpoints.get(self.model) if self.model is not None else None
         return tuple(getattr(ep, 'reasoning_efforts', ()) or ())
 
     def _switch_model(self, model: str) -> None:
@@ -251,7 +258,8 @@ class ChatPane(Vertical):
         if old is not None:
             old.draft = composer.text
         self.model = model
-        session = self._session()
+        # The model was selected above, so no optional session is needed.
+        session = self.sessions.setdefault(model, ChatSession())
         composer.load_text(session.draft)
         self._render_history()
         self._controls()
@@ -342,7 +350,8 @@ class ChatPane(Vertical):
     def copy_chat(self) -> None:
         session = self._session()
         if session:
-            self.app._status('Copied chat' if self.app._copy(session.transcript()) else 'Clipboard unavailable')
+            app = cast('InferStackTUI', self.app)
+            app._status('Copied chat' if app._copy(session.transcript()) else 'Clipboard unavailable')
 
     def send(self, *, retry: bool = False) -> None:
         session = self._session()
@@ -359,7 +368,8 @@ class ChatPane(Vertical):
         except ValueError:
             self.query_one('#chat-status', Static).update('Max output tokens must be a positive integer.')
             return
-        base, key = self.app._litellm()
+        app = cast('InferStackTUI', self.app)
+        base, key = app._litellm()
         if not base:
             self.query_one('#chat-status', Static).update('No LiteLLM gateway.')
             return

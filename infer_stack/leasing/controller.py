@@ -1556,8 +1556,11 @@ class Controller:
         If discovery adds metadata, a static gateway may need one recreation;
         dynamic routing updates the managed route through the normal admin API.
         """
+        # Optional backend capability: discovery and persistence belong
+        # together. Do not stage a publication if either is unavailable.
         discover = getattr(self.backend, 'discover_reasoning_efforts', None)
-        if discover is None:
+        remember = getattr(self.backend, 'remember_reasoning_efforts', None)
+        if not callable(discover) or not callable(remember):
             return False
         from .._log import logger
         publishing = False
@@ -1576,7 +1579,7 @@ class Controller:
                     return False
                 self._mark_pending(apply=True)
                 publishing = True
-                self.backend.remember_reasoning_efforts(changes)
+                remember(changes)
                 update = self._publish()
                 # Keep the original acquire/apply's placement and transition
                 # information; discovery is a second, metadata-only publication.

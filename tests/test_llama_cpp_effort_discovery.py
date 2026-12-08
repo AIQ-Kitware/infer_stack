@@ -154,6 +154,20 @@ def test_apply_discovers_for_existing_live_endpoint(tmp_path):
     assert be._discovered_efforts()[out.deployments[0].compat_key] == LEVELS
 
 
+def test_optional_discovery_requires_persistence():
+    from infer_stack.leasing import NullBackend, ReconcileResult
+
+    class DiscoveryOnlyBackend(NullBackend):
+        def discover_reasoning_efforts(self, deployments):
+            pytest.fail('discovery must not run without a persistence capability')
+
+    ctl = Controller(Ledger(SqliteStore(':memory:')), DiscoveryOnlyBackend())
+    result = ReconcileResult()
+    assert not ctl._refresh_reasoning_metadata([], result)
+    assert not result.publication_pending
+    assert ctl.ledger.publication_pending() is None
+
+
 def test_dynamic_discovery_updates_route_without_restarting_containers(tmp_path):
     from infer_stack.leasing.backend import Readiness
     from infer_stack.leasing.naming import openai_service_name

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, cast
 
 from ..._log import logger
 from .store import TraceStore
@@ -23,7 +24,7 @@ def make_recorder(endpoint: ChatEndpoint, store: TraceStore, *, port=0,
 
     class Handler(BaseHTTPRequestHandler):
         # HTTP/1.0 closes each response. Never copy upstream transfer encoding.
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: Any) -> None:
             pass
 
         def _auth(self):
@@ -56,7 +57,8 @@ def make_recorder(endpoint: ChatEndpoint, store: TraceStore, *, port=0,
             # Reject browser-originated requests and DNS rebinding. This is
             # still a trusted single-user experiment, not an auth boundary.
             hosts = {'127.0.0.1', 'localhost'}
-            hosts |= {f'{h}:{self.server.server_port}' for h in hosts}
+            server = cast(RecorderServer, self.server)
+            hosts |= {f'{h}:{server.server_port}' for h in hosts}
             if self.headers.get('Origin') is not None or self.headers.get('Host') not in hosts:
                 self.send_error(403)
                 return False

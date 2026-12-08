@@ -94,13 +94,11 @@ def read_archive(path):
             manifest = json.loads(z.read('manifest.json'))
             if manifest['schema'] != SCHEMA or set(manifest['files']) != names - {'manifest.json'}:
                 raise ValueError('invalid benchmark bundle manifest')
-            observations = None
+            observations = z.read('observations.jsonl')
             for name, expected in manifest['files'].items():
-                data = z.read(name)
+                data = observations if name == 'observations.jsonl' else z.read(name)
                 if len(data) != expected['bytes'] or _hash(data) != expected['sha256']:
                     raise ValueError(f'bundle checksum mismatch: {name}')
-                if name == 'observations.jsonl':
-                    observations = data
             rows = _dedup(json.loads(line) for line in io.BytesIO(observations) if line.strip())
             if len(rows) != manifest['observations'] or sorted({r['run_id'] for r in rows}) != manifest['runs']:
                 raise ValueError('bundle observation count or run IDs do not match manifest')

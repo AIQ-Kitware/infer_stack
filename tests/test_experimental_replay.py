@@ -243,7 +243,9 @@ def test_cli_replay_matrix_and_inspect(tmp_path, upstream, monkeypatch, capsys):
                                     '--output', str(root)]) == 0
     assert len(calls) == 2 and calls[0][0] == body
     assert json.loads(calls[1][0])['temperature'] == 1.2
-    (run,) = root.iterdir()
+    # The root also owns a persistent lock file, not a run artifact.
+    assert (root / '.writer.lock').is_file()
+    (run,) = (p for p in root.glob('run-*') if p.is_dir())
     report = json.loads((run / 'report.json').read_text())
     assert [r['reasoning_flagged'] for r in report['summary']] == [1, 0]
     capsys.readouterr()

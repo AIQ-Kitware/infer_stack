@@ -54,3 +54,38 @@ private roots, concurrent quota reservations, writer lock exclusion, quota
 and simulated disk failure, and a static import-boundary guard. CLI integration
 and runtime CLI import tests require kwconf/ubelt unavailable in this sandbox;
 real backend performance and model behavior remain untested.
+
+## 2026-12-08 14:55:00 -0500
+
+Model: GPT-6.2 (thinking configuration not independently exposed).
+
+The user supplied the ubelt and kwconf source trees to reproduce a real CLI
+integration failure and reported 19 ty diagnostics. Using those exact source
+snapshots on PYTHONPATH (ubelt 1.5.0, kwconf 0.12.2) reproduced the failure:
+16 replay tests passed, one failed. The replay run itself was valid; the test
+incorrectly assumed the output root contains only run directories. The
+persistent `.writer.lock` is intentional: removing its pathname while another
+process holds the lock could permit a second writer on a new inode. Select
+run directories by their actual layout and assert that the lock survives.
+The recorder's handler override and concrete server type are corrected
+without changing request forwarding, storage, or serving architecture.
+
+Separately addressed the reported existing type errors in benchmark archive
+reading, campaign numeric validation and endpoint types, the optional
+reasoning-discovery capability, and the TUI's lazy chat integration. The
+archive reads its already-required observations member directly. Campaign
+validation narrows local values while retaining exact int/float validation
+(including rejection of bool). Optional reasoning discovery now requires both
+callbacks before staging publication. The chat widgets use casts to their
+actual app type and type-check-only imports, preserving lazy loading. Added
+small regression checks for the numeric domain and incomplete optional
+backend capability. No broad type-check suppression or additional dependencies.
+
+Targeted pytest with the supplied dependency sources: 66 passed, three TUI
+modules skipped because Textual is unavailable. All 17 replay tests passed,
+including the CLI matrix/inspect and normal-CLI import boundary. Used
+`-o addopts=''` because the xdoctest plugin is not installed in this sandbox.
+The ty executable is unavailable and a dependency installation attempt failed
+with DNS resolution; the type corrections are reviewed against the supplied
+19 diagnostics, not independently certified by ty. Run `ty check infer_stack`
+and the optional TUI tests in the user's development environment.

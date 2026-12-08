@@ -14,10 +14,14 @@ import math
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .. import __version__
 
 import yaml
+
+if TYPE_CHECKING:
+    from ..leasing.endpoints import ResolvedEndpoint
 
 SCHEMA = 'infer-stack-benchmark-suite/1'
 MAX_CASES = 256
@@ -108,10 +112,12 @@ def workload_options(options):
         raise ValueError('contexts must be a nonempty list of positive integers')
     options['contexts'] = list(dict.fromkeys(contexts))
     for key in ('generation_tokens', 'repeats'):
-        if type(options[key]) is not int or options[key] < 1:
+        value = options[key]
+        if type(value) is not int or value < 1:
             raise ValueError(f'{key} must be a positive integer')
     for key in ('timeout', 'request_timeout'):
-        if type(options[key]) not in (int, float) or not math.isfinite(options[key]) or options[key] <= 0:
+        value = options[key]
+        if (type(value) is not int and type(value) is not float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f'{key} must be finite and positive')
     from ..leasing.reasoning import EFFORT_LEVELS
     if options['effort'] is not None and options['effort'] not in EFFORT_LEVELS:
@@ -229,7 +235,7 @@ def _select_names(catalog, registry, selectors):
 class Case:
     profile: str
     case_id: str
-    endpoint: object
+    endpoint: ResolvedEndpoint
     fragment: dict | None
     changes: dict
     resolved_id: str
