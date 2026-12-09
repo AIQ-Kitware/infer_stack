@@ -2455,11 +2455,12 @@ class Controller:
     def config_status(self) -> dict:
         """Report resolved versus published settings, without dumping secrets.
 
-        The effective image is a recovery input, not an assertion about which
+        The effective settings are recovery inputs, not an assertion about which
         container is healthy/running. A pending publication is reported separately.
         """
         from .profile import (
-            ProfileMismatch, gateway_image, gateway_image_candidate, settings_drift,
+            ProfileMismatch, gateway_image, gateway_anthropic_transport,
+            gateway_settings_candidate, settings_drift,
         )
 
         stored = self.ledger.profile()
@@ -2469,7 +2470,7 @@ class Controller:
         blocked = None
         if stored is not None:
             try:
-                candidate = gateway_image_candidate(stored, invocation)
+                candidate = gateway_settings_candidate(stored, invocation)
             except ProfileMismatch as ex:
                 blocked = str(ex)
         return {
@@ -2478,7 +2479,12 @@ class Controller:
             'effective_backend': (stored or {}).get('backend'),
             'configured_image': gateway_image(invocation),
             'effective_image': gateway_image(stored),
-            'gateway_image_change': candidate is not None,
+            'configured_anthropic_transport': gateway_anthropic_transport(invocation),
+            'effective_anthropic_transport': gateway_anthropic_transport(stored),
+            'gateway_image_change': candidate is not None and gateway_image(stored) != gateway_image(candidate),
+            'gateway_transport_change': candidate is not None and (
+                gateway_anthropic_transport(stored) != gateway_anthropic_transport(candidate)),
+            'gateway_settings_change': candidate is not None,
             'blocked': blocked,
             'other_settings': settings_drift(candidate or stored, invocation)
                 if stored is not None and invocation is not None else [],
@@ -2486,35 +2492,38 @@ class Controller:
             'publication_pending': self.ledger.publication_pending() is not None,
         }
 
-    def apply_gateway_image(
+    def apply_gateway_settings(
         self, *, force: bool = False, replace_pending: bool = False,
     ) -> ReconcileResult | None:
-        """Explicitly adopt just the configured gateway image, even when warm.
+        """Explicitly adopt gateway image and Messages transport, even when warm.
 
         Reuse the ordinary locked preview/approval/publication path. Never
-        release leases, change allocations or publish catalogs to update a pin.
+        release leases, change allocations or publish catalogs to update gateway settings.
         Other settings stay frozen. A healthy model's fingerprint is unchanged;
         the normal reconciler can still repair independent runtime drift.
         """
         from .._log import logger
-        from .profile import ProfileMismatch, gateway_image, gateway_image_candidate
+        from .profile import (
+            ProfileMismatch, gateway_image, gateway_anthropic_transport,
+            gateway_settings_candidate,
+        )
 
         with self._global_lock():
             stored = self.ledger.profile()
             invocation = self.invocation_profile()
             pending = self.ledger.publication_pending()
-            candidate = gateway_image_candidate(stored, invocation) if stored is not None else None
+            candidate = gateway_settings_candidate(stored, invocation) if stored is not None else None
             if pending and (not replace_pending or candidate is None):
                 raise ProfileMismatch(
                     'an earlier publication is pending; run `infer-stack apply` to retry it. '
-                    'To change the image instead (for example, roll back a failed upgrade), '
-                    'use `config apply --replace-pending` with a different configured image'
+                    'To change gateway settings instead (for example, roll back a failed upgrade), '
+                    'use `config apply --replace-pending` with different configured gateway settings'
                 )
             if candidate is None:
                 return None  # next acquire/access adopts settings on a fresh ledger
             if pending:
                 logger.warning('Re-approving the complete pending publication with the new '
-                               'gateway image; other staged changes will also be applied.')
+                               'gateway settings; other staged changes will also be applied.')
             leases, _ = self.ledger.status(virtual_expiry=True)
             active = sum(le.state == LeaseState.ACTIVE for le in leases)
             if active and not force:
@@ -2524,10 +2533,12 @@ class Controller:
                     'no need to release the leases or unload the models')
             self._sync_profile(create=True)
             logger.warning(
-                'Changing LiteLLM image {} -> {}. Gateway requests may be interrupted; '
+                'Changing LiteLLM settings (image {} -> {}; Messages transport {} -> {}). '
+                'Gateway requests may be interrupted; '
                 'leases and model configuration are retained. Normal reconciliation '
                 'also repairs existing runtime drift.',
                 gateway_image(stored), gateway_image(candidate),
+                gateway_anthropic_transport(stored), gateway_anthropic_transport(candidate),
             )
             return self._publish_profile_locked(candidate, replace_invocation=False)
 

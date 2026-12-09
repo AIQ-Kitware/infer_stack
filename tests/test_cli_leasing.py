@@ -517,6 +517,33 @@ def test_litellm_image_setting(backend, placement, capsys):
     assert gateway().images == PINNED_IMAGES
 
 
+@pytest.mark.parametrize('backend,placement', [
+    ('compose', None), ('kubeai', 'host'), ('kubeai', 'cluster'),
+])
+def test_litellm_anthropic_transport_setting(backend, placement, capsys):
+    from infer_stack.cli.commands_leasing import _make_backend
+    from infer_stack.cli.commands_meta import ConfigSetCLI
+
+    cfg = SimpleNamespace(backend=backend, yes=True)
+    if placement:
+        assert ConfigSetCLI.main(argv=['kubeai_gateway', placement]) == 0
+
+    def gateway():
+        be = _make_backend(cfg)
+        return be if backend == 'compose' else be.gateway
+
+    assert gateway().anthropic_transport == 'chat-completions'
+    assert ConfigSetCLI.main(argv=['litellm_anthropic_transport', 'auto']) == 0
+    assert gateway().anthropic_transport == 'auto'
+    assert 'litellm_anthropic_transport' not in gateway().render_profile()
+    with pytest.raises(SystemExit, match='litellm_anthropic_transport'):
+        ConfigSetCLI.main(argv=['litellm_anthropic_transport', 'false'])
+    assert gateway().anthropic_transport == 'auto'
+    assert ConfigSetCLI.main(argv=['litellm_anthropic_transport', 'null']) == 0
+    assert gateway().anthropic_transport == 'chat-completions'
+    assert gateway().render_profile()['litellm_anthropic_transport'] == 'chat-completions'
+
+
 def test_config_status_and_apply_cli(env, monkeypatch, capsys):
     """Exercise the public dispatch, refusal, diff approval and JSON result."""
     from infer_stack.cli import main, commands_leasing as cl

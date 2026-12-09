@@ -2,6 +2,16 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Persistent Anthropic Messages compatibility
+
+- Manage `litellm_anthropic_transport` in Compose and both KubeAI gateway
+  placements, using LiteLLM's own Chat Completions translation switch by
+  default for CLI-configured gateways. Opt out with `auto`; preserve older
+  snapshots until the normal gateway-only config apply or quiescent adoption.
+- Extend the explicit reasoning gateway diagnostic to replay thinking history
+  and exercise a synthetic tool-call/result round trip in streaming and JSON
+  modes. Preserve actual returned content blocks and signatures.
+
 ### Configurable LiteLLM gateway image
 
 - Honor optional `config set litellm_image IMAGE` for Compose and both KubeAI

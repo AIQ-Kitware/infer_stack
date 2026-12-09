@@ -57,6 +57,11 @@ from .catalog import (
 
 PROFILE_VERSION = 1
 
+# Older snapshots omit this key: preserve their original LiteLLM behavior.
+ANTHROPIC_TRANSPORT_KEY = 'litellm_anthropic_transport'
+DEFAULT_ANTHROPIC_TRANSPORT = 'chat-completions'
+ANTHROPIC_TRANSPORTS = ('auto', 'chat-completions')
+
 
 class CatalogConflict(CatalogError):
     """Two catalogs in one published union define the same name differently.
@@ -253,12 +258,18 @@ def gateway_image(profile: dict | None) -> str | None:
     return (front.get('images') or {}).get('litellm')
 
 
-def gateway_image_candidate(stored: dict, invocation: dict | None) -> dict | None:
-    """Adopt ONLY the LiteLLM image, preserving all other recovery inputs.
+def gateway_anthropic_transport(profile: dict | None) -> str | None:
+    """Resolved Messages transport; missing keys retain pre-policy behavior."""
+    placement, front = _gateway_profile(profile)
+    return front.get(ANTHROPIC_TRANSPORT_KEY, 'auto') if placement else None
+
+
+def gateway_settings_candidate(stored: dict, invocation: dict | None) -> dict | None:
+    """Adopt only the LiteLLM image and Messages transport policy.
 
     In particular this is not catalog publication, backend migration, gateway
     relocation, or changing routing mode. A new placement must first be adopted
-    by the usual lifecycle. None means no image change is needed.
+    by the usual lifecycle. None means no gateway setting change is needed.
     """
     if invocation is None or stored.get('backend') != invocation.get('backend'):
         raise ProfileMismatch('configured backend differs from the active backend')
@@ -272,18 +283,27 @@ def gateway_image_candidate(stored: dict, invocation: dict | None) -> dict | Non
         for key in ('namespace', 'kubeconfig')
     ):
         raise ProfileMismatch('cluster namespace or kubeconfig differs; '
-                              'restore the active authority before applying its image')
+                              'restore the active authority before applying gateway settings')
     if placement != wanted_placement:
         raise ProfileMismatch('gateway placement or enablement differs; adopt that '
-                              'change at quiescence before applying its image')
+                              'change at quiescence before applying gateway settings')
     image = gateway_image(invocation)
-    if gateway_image(stored) == image:
+    transport = gateway_anthropic_transport(invocation)
+    if (gateway_image(stored) == image
+            and gateway_anthropic_transport(stored) == transport):
         return None
     if not placement or not image or not gateway_image(stored):
-        raise ProfileMismatch('no comparable managed gateway image in the recovery profile')
+        raise ProfileMismatch('no comparable managed gateway in the recovery profile')
+    if transport not in ANTHROPIC_TRANSPORTS:
+        raise ProfileMismatch(f'invalid Anthropic transport: {transport!r}')
     if placement == 'kubeai-cluster':
-        return {**stored, 'gateway': {**front, 'image': image}}
-    updated = {**front, 'images': {**front['images'], 'litellm': image}}
+        updated = {**front, 'image': image}
+    else:
+        updated = {**front, 'images': {**front['images'], 'litellm': image}}
+    if transport == 'auto':
+        updated.pop(ANTHROPIC_TRANSPORT_KEY, None)
+    else:
+        updated[ANTHROPIC_TRANSPORT_KEY] = transport
     return updated if placement == 'compose' else {**stored, 'gateway': updated}
 
 

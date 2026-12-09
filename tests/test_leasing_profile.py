@@ -26,7 +26,7 @@ def backend(state_dir, *, catalog=None, docker=None, **kw):
     return ComposeBackend(
         state_dir=state_dir, inventory=simulate_inventory('4x80'),
         run=docker or FakeDocker(),
-        http=FakeHttp(state_dir), images=kw.pop('images', IMAGES), ports=PORTS,
+        http=kw.pop('http', FakeHttp(state_dir)), images=kw.pop('images', IMAGES), ports=PORTS,
         state=STATE, catalog=catalog, **kw,
     )
 
@@ -112,9 +112,9 @@ def test_config_apply_keeps_live_model_and_catalog_union(tmp_path):
     assert status['gateway_image_change'] and status['active_leases'] == 2
     assert set(status['other_settings']) == {'images', 'ui'}
     with pytest.raises(ProfileMismatch, match='--force'):
-        later.apply_gateway_image()
+        later.apply_gateway_settings()
     assert ledger.profile() == before and ledger.publication_pending() is None
-    rec = later.apply_gateway_image(force=True)
+    rec = later.apply_gateway_settings(force=True)
     assert rec is not None and not rec.publication_pending
     assert ledger.status() == leases_before
     assert ledger.get_lease(first.lease.id).state == 'active'
@@ -128,7 +128,7 @@ def test_config_apply_keeps_live_model_and_catalog_union(tmp_path):
     assert {k: v for k, v in new_ids.items() if k != 'litellm'} == old_ids
     assert docker.started[old_started:] == [['litellm']]
     assert later.config_status()['other_settings'] == ['images', 'ui']
-    assert later.apply_gateway_image() is None
+    assert later.apply_gateway_settings() is None
     assert docker.started[old_started:] == [['litellm']]
 
 
@@ -143,7 +143,7 @@ def test_config_apply_keeps_idle_warm_model_and_can_rollback(tmp_path):
     for image in ('litellm:upgrade', IMAGES['litellm']):
         _, later = controller(tmp_path, catalog=a, docker=docker, ui=False,
                               images={**IMAGES, 'litellm': image})
-        rec = later.apply_gateway_image()  # no active lease, no --force
+        rec = later.apply_gateway_settings()  # no active lease, no --force
         assert rec is not None and not rec.publication_pending
         assert compose(later)['services']['litellm']['image'] == image
         assert {cid for cid, c in docker.containers.items()
@@ -167,13 +167,13 @@ def test_config_apply_decline_and_pending_are_nonmutating(tmp_path, monkeypatch)
 
     monkeypatch.setattr(later.backend, '_approve_changes', decline)
     with pytest.raises(ConvergeAborted):
-        later.apply_gateway_image(force=True)
+        later.apply_gateway_settings(force=True)
     assert ledger.profile() == before and ledger.publication_pending() is None
     assert later.backend.images['litellm'] == IMAGES['litellm']
     assert len(docker.started) == calls_before
     marker = ledger.mark_publication_pending(apply_requested=False)
     with pytest.raises(ProfileMismatch, match='earlier publication is pending'):
-        later.apply_gateway_image(force=True)
+        later.apply_gateway_settings(force=True)
     assert ledger.profile() == before and ledger.publication_pending() == marker
 
 
@@ -182,7 +182,7 @@ def test_config_apply_fresh_profile_does_not_start_stack(tmp_path):
     ledger, ctl = controller(tmp_path, docker=docker)
     status = ctl.config_status()
     assert not status['published'] and status['effective_image'] is None
-    assert ctl.apply_gateway_image() is None
+    assert ctl.apply_gateway_settings() is None
     assert ledger.profile() is None and ledger.publication_pending() is None
     assert docker.calls == []
 
@@ -198,7 +198,7 @@ def test_config_apply_failed_runtime_leaves_recoverable_publication(tmp_path, mo
     _, later = controller(tmp_path, catalog=a, docker=docker,
                           images={**IMAGES, 'litellm': 'litellm:upgrade'})
     monkeypatch.setattr(later.backend, 'apply', lambda: ApplyResult(runtime=False))
-    rec = later.apply_gateway_image(force=True)
+    rec = later.apply_gateway_settings(force=True)
     assert rec is not None and rec.publication_pending
     assert ledger.profile()['images']['litellm'] == 'litellm:upgrade'
     assert ledger.publication_pending()['approved_digest']
@@ -208,8 +208,8 @@ def test_config_apply_failed_runtime_leaves_recoverable_publication(tmp_path, mo
     _, retry = controller(tmp_path, catalog=a, docker=docker)
     if rollback:
         with pytest.raises(ProfileMismatch, match='earlier publication is pending'):
-            retry.apply_gateway_image(force=True)
-        result = retry.apply_gateway_image(force=True, replace_pending=True)
+            retry.apply_gateway_settings(force=True)
+        result = retry.apply_gateway_settings(force=True, replace_pending=True)
         assert result is not None and not result.publication_pending
         assert ledger.profile()['images']['litellm'] == IMAGES['litellm']
         assert compose(retry)['services']['litellm']['image'] == IMAGES['litellm']
@@ -220,8 +220,8 @@ def test_config_apply_failed_runtime_leaves_recoverable_publication(tmp_path, mo
 
 
 @pytest.mark.parametrize('placement', ['compose', 'kubeai-host', 'kubeai-cluster'])
-def test_gateway_image_candidate_preserves_every_other_field(placement):
-    from infer_stack.leasing.profile import gateway_image, gateway_image_candidate
+def test_gateway_settings_candidate_preserves_every_other_field(placement):
+    from infer_stack.leasing.profile import gateway_image, gateway_settings_candidate
     from copy import deepcopy
 
     compose_front = {'backend': 'compose', 'litellm': True,
@@ -243,16 +243,16 @@ def test_gateway_image_candidate_preserves_every_other_field(placement):
         front['images']['vllm'] = 'future'
         front['ui'] = False
     invocation['catalogs'] = [cat('beta')]
-    candidate = gateway_image_candidate(stored, invocation)
+    candidate = gateway_settings_candidate(stored, invocation)
     assert gateway_image(candidate) == 'new'
     assert gateway_image(stored) == 'old'
-    assert gateway_image_candidate(candidate, stored) == stored
-    assert gateway_image_candidate(candidate, invocation) is None
+    assert gateway_settings_candidate(candidate, stored) == stored
+    assert gateway_settings_candidate(candidate, invocation) is None
     if placement.startswith('kubeai'):
         with pytest.raises(ProfileMismatch, match='namespace or kubeconfig'):
-            gateway_image_candidate(stored, {**invocation, 'namespace': 'other'})
+            gateway_settings_candidate(stored, {**invocation, 'namespace': 'other'})
         with pytest.raises(ProfileMismatch, match='placement or enablement'):
-            gateway_image_candidate(stored, {**invocation, 'gateway': None})
+            gateway_settings_candidate(stored, {**invocation, 'gateway': None})
 
 
 def test_drift_is_warned_once(tmp_path):
@@ -871,3 +871,89 @@ def test_a_live_redefinition_drops_only_the_redefined_name(tmp_path):
     published = ctl3.backend.catalog
     assert {'alpha', 'beta', 'remote'} <= set(published.endpoints)
     assert published.resolve_endpoint('beta').to_request().capacity == {'max_model_len': 1024}
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_config_apply_transport_only_preserves_live_models(tmp_path, dynamic):
+    from infer_stack.leasing.gateway import ANTHROPIC_CHAT_ENV
+    from test_leasing_dynamic_routing import RecordingGateway
+
+    a = Catalog.from_dict(cat('alpha'))
+    docker = FakeDocker()
+    gateway = RecordingGateway() if dynamic else FakeHttp(tmp_path / 'state')
+    ledger, old = controller(tmp_path, catalog=a, docker=docker, ui=False,
+                             dynamic_routing=dynamic, http=gateway)
+    old.acquire('x', a.resolve_names(['alpha']), wait=False)
+    before = ledger.profile()
+    assert 'litellm_anthropic_transport' not in before
+    original = compose(old)['services']
+    assert ANTHROPIC_CHAT_ENV not in original['litellm']['environment']
+    model_ids = {cid for cid, c in docker.containers.items() if c['service'] != 'litellm'}
+    old_key = old.backend.gateway.master_key()
+    leases = ledger.status()
+    routes_before = json.dumps(gateway.models, sort_keys=True) if dynamic else None
+    for transport in ('chat-completions', 'auto'):
+        _, later = controller(tmp_path, catalog=a, docker=docker, ui=False,
+                              dynamic_routing=dynamic, anthropic_transport=transport, http=gateway)
+        status = later.config_status()
+        assert status['configured_anthropic_transport'] == transport
+        assert status['effective_anthropic_transport'] != transport
+        assert status['gateway_transport_change'] and status['gateway_settings_change']
+        assert not status['gateway_image_change'] and not status['other_settings']
+        with pytest.raises(ProfileMismatch, match='--force'):
+            later.apply_gateway_settings()
+        old_gateway = {cid for cid, c in docker.containers.items() if c['service'] == 'litellm'}
+        rec = later.apply_gateway_settings(force=True)
+        assert rec is not None and not rec.publication_pending
+        assert {cid for cid, c in docker.containers.items() if c['service'] == 'litellm'} != old_gateway
+        if dynamic:
+            assert json.dumps(gateway.models, sort_keys=True) == routes_before
+        assert ledger.status() == leases
+        expected = dict(before)
+        if transport != 'auto':
+            expected['litellm_anthropic_transport'] = transport
+        assert ledger.profile() == expected
+        env = compose(later)['services']['litellm']['environment']
+        assert env.get(ANTHROPIC_CHAT_ENV) == ('true' if transport != 'auto' else None)
+        assert {cid for cid, c in docker.containers.items()
+                if c['service'] != 'litellm'} == model_ids
+        assert later.backend.gateway.master_key() == old_key
+        assert not later.config_status()['gateway_settings_change']
+        assert later.apply_gateway_settings() is None
+        # A separate invocation with different settings must still recover from
+        # the persisted profile, not implicitly adopt its own transport.
+        _, recovery = controller(tmp_path, catalog=a, docker=docker, ui=False,
+                                 dynamic_routing=dynamic, http=gateway,
+                                 anthropic_transport='auto' if transport != 'auto' else 'chat-completions')
+        recovery.apply_now()
+        assert compose(recovery)['services']['litellm']['environment'] == env
+        assert ledger.profile() == expected
+
+
+@pytest.mark.parametrize('placement', ['compose', 'kubeai-host', 'kubeai-cluster'])
+def test_gateway_transport_candidate_preserves_unrelated_settings(placement):
+    from copy import deepcopy
+    from infer_stack.leasing.profile import gateway_settings_candidate
+
+    front = {'backend': 'compose', 'litellm': True,
+             'images': {'litellm': 'old', 'vllm': 'engine'}, 'ui': True}
+    if placement == 'kubeai-cluster':
+        front = {'placement': 'cluster', 'image': 'old', 'node_port': 30442}
+    stored = front if placement == 'compose' else {
+        'backend': 'kubeai', 'namespace': 'kubeai', 'gateway': front,
+        'catalogs': [cat('alpha')],
+    }
+    invocation = deepcopy(stored)
+    want = invocation if placement == 'compose' else invocation['gateway']
+    want['litellm_anthropic_transport'] = 'chat-completions'
+    if placement == 'kubeai-cluster':
+        want['node_port'] = 30443
+    else:
+        want['ui'] = False
+    candidate = gateway_settings_candidate(stored, invocation)
+    expected = deepcopy(stored)
+    (expected if placement == 'compose' else expected['gateway'])[
+        'litellm_anthropic_transport'] = 'chat-completions'
+    assert candidate == expected
+    assert gateway_settings_candidate(candidate, stored) == stored
+    assert gateway_settings_candidate(candidate, invocation) is None

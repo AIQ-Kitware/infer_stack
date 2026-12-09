@@ -64,6 +64,7 @@ from .gateway import (
     front_door_routes,
     remembered_rows,
     render_front_door,
+    anthropic_transport_env,
 )
 from .launch import (
     OPENAI_SERVER_ENGINES, VLLM_DEFAULTS, effective_max_model_len,
@@ -615,6 +616,7 @@ def render_compose(
     routes: list[GatewayRoute] | None = None,
     dynamic_routes: list[GatewayRoute] | None = None,
     ui_run_as: str | None = None,
+    anthropic_transport: str = 'auto',
 ) -> RenderedCompose:
     """Render a compose project for the placed deployments.
 
@@ -708,7 +710,7 @@ def render_compose(
         reverse_proxy=reverse_proxy, reverse_proxy_port=reverse_proxy_port,
         reverse_proxy_config=reverse_proxy_config, aux_dir=aux_dir,
         dynamic_routing=dynamic_routing, dynamic_routes=dynamic_routes,
-        ui_run_as=ui_run_as,
+        ui_run_as=ui_run_as, anthropic_transport=anthropic_transport,
     )
     services.update(front.services)
     litellm_config = front.litellm_config
@@ -1087,6 +1089,7 @@ class ComposeBackend(ConvergeScaffold):
         project: str = LEASING_PROJECT,
         skip_display: bool = False,
         litellm: bool = True,
+        anthropic_transport: str = 'auto',
         ui: bool = True,
         reverse_proxy: bool = False,
         reverse_proxy_port: int = 80,
@@ -1127,6 +1130,8 @@ class ComposeBackend(ConvergeScaffold):
         # Called with a one-line message during long steps (image pulls); the
         # TUI sets it. Always also logged.
         self.progress: Callable[[str], None] | None = None
+        anthropic_transport_env(anthropic_transport)  # validate before freezing
+        self.anthropic_transport = anthropic_transport
         self.images = {**PINNED_IMAGES, **(images or {})}
         # Merge over the defaults (not replace) so a caller-supplied partial
         # state dict — tests, embedders — still resolves every cache-mount key.
@@ -1543,6 +1548,7 @@ class ComposeBackend(ConvergeScaffold):
             project=self.project, catalog=self.catalog,
             dynamic_routing=self.dynamic_routing, routes=routes,
             dynamic_routes=dynamic_routes, ui_run_as=ui_run_as,
+            anthropic_transport=self.anthropic_transport,
         )
         addresses = None
         if self.network is not None:
@@ -2422,7 +2428,7 @@ class ComposeBackend(ConvergeScaffold):
         scope, not host configuration. A BYO reverse-proxy config is captured
         by content, so editing the file later cannot change a recovery.
         """
-        from .profile import PROFILE_VERSION, catalog_sources
+        from .profile import ANTHROPIC_TRANSPORT_KEY, PROFILE_VERSION, catalog_sources
 
         config_text = None
         if self.reverse_proxy_config:
@@ -2441,6 +2447,8 @@ class ComposeBackend(ConvergeScaffold):
             'backend': 'compose',
             'project': self.project,
             'litellm': bool(self.litellm),
+            **({ANTHROPIC_TRANSPORT_KEY: self.anthropic_transport}
+               if self.litellm and self.anthropic_transport != 'auto' else {}),
             'ui': bool(self.ui),
             'dynamic_routing': bool(self.dynamic_routing),
             'skip_display': bool(self.skip_display),
@@ -2457,7 +2465,7 @@ class ComposeBackend(ConvergeScaffold):
 
     def use_profile(self, profile: dict[str, Any]) -> None:
         """Render from ``profile`` from now on, instead of this process's settings."""
-        from .profile import CatalogUnion
+        from .profile import ANTHROPIC_TRANSPORT_KEY, CatalogUnion
 
         if profile.get('backend') != 'compose':
             from .profile import ProfileMismatch
@@ -2470,6 +2478,8 @@ class ComposeBackend(ConvergeScaffold):
             )
         self.project = profile['project']
         self.litellm = profile['litellm']
+        self.anthropic_transport = profile.get(ANTHROPIC_TRANSPORT_KEY, 'auto')
+        anthropic_transport_env(self.anthropic_transport)
         self.ui = profile['ui']
         self.dynamic_routing = profile['dynamic_routing']
         self.skip_display = profile['skip_display']

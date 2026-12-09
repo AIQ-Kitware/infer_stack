@@ -30,6 +30,7 @@ import yaml
 from ..config import PINNED_IMAGES
 from ..leasing.backend import ConvergeScaffold
 from ..leasing.routes import GatewayRoute, route_table
+from ..leasing.profile import ANTHROPIC_TRANSPORT_KEY
 from ..leasing.gateway import (
     API_KEY_ENV,
     LITELLM_CONTAINER_PORT,
@@ -37,6 +38,7 @@ from ..leasing.gateway import (
     remembered_rows,
     render_front_door,
     route_key_envs,
+    anthropic_transport_env,
 )
 
 NAME = 'infer-stack-gateway'
@@ -70,6 +72,7 @@ class ClusterGateway(ConvergeScaffold):
         node_port: int = DEFAULT_NODE_PORT,
         url: str | None = None,
         images: dict[str, str] | None = None,
+        anthropic_transport: str = 'auto',
         http: Any = None,
         assume_yes: bool = True,
         kubeconfig: str | None = None,
@@ -82,6 +85,8 @@ class ClusterGateway(ConvergeScaffold):
         self.node_port = int(node_port)
         self.url = url
         self.images = {**PINNED_IMAGES, **(images or {})}
+        anthropic_transport_env(anthropic_transport)
+        self.anthropic_transport = anthropic_transport
         self.assume_yes = assume_yes
         self.gateway = Gateway(self.state_dir, ports={'litellm': self.node_port},
                                litellm=True, ui=False, http=http,
@@ -211,7 +216,8 @@ class ClusterGateway(ConvergeScaffold):
         key_hash = secret_hash(self._secret_values(routes))
         docs = gateway_manifests(
             namespace=self.namespace, image=self.images['litellm'], config=config,
-            key_hash=key_hash, node_port=self.node_port)
+            key_hash=key_hash, node_port=self.node_port,
+            anthropic_transport=self.anthropic_transport)
         text = '---\n'.join(yaml.safe_dump(d, sort_keys=False) for d in docs)
         return {self.manifests_file: text}
 
@@ -295,6 +301,8 @@ class ClusterGateway(ConvergeScaffold):
     def render_profile(self) -> dict[str, Any]:
         profile = {'placement': 'cluster', 'node_port': self.node_port, 'url': self.url,
                 'image': self.images['litellm']}
+        if self.anthropic_transport != 'auto':
+            profile[ANTHROPIC_TRANSPORT_KEY] = self.anthropic_transport
         if self.kubeconfig:
             profile['kubeconfig'] = self.kubeconfig
         return profile
@@ -311,6 +319,8 @@ class ClusterGateway(ConvergeScaffold):
             self.kubeconfig = profile['kubeconfig']
         self.url = profile.get('url') or self.url
         self.images['litellm'] = profile.get('image') or self.images['litellm']
+        self.anthropic_transport = profile.get(ANTHROPIC_TRANSPORT_KEY, 'auto')
+        anthropic_transport_env(self.anthropic_transport)
 
 
 def secret_manifest(namespace: str, values: dict[str, str]) -> dict[str, Any]:
@@ -338,7 +348,7 @@ def secret_hash(values: dict[str, str]) -> str:
 
 
 def gateway_manifests(*, namespace: str, image: str, config: str, key_hash: str,
-                      node_port: int) -> list[dict[str, Any]]:
+                      node_port: int, anthropic_transport: str = 'auto') -> list[dict[str, Any]]:
     """ConfigMap, Deployment and NodePort Service for the in-cluster gateway.
 
     >>> docs = gateway_manifests(namespace='kubeai', image='litellm:x',
@@ -349,6 +359,8 @@ def gateway_manifests(*, namespace: str, image: str, config: str, key_hash: str,
     30442
     """
     config_hash = hashlib.sha256(config.encode()).hexdigest()[:12]
+    env = [{'name': k, 'value': v}
+           for k, v in anthropic_transport_env(anthropic_transport).items()]
     labels = {APP_LABEL: NAME}
     meta = {'name': NAME, 'namespace': namespace, 'labels': labels}
     return [
@@ -369,6 +381,7 @@ def gateway_manifests(*, namespace: str, image: str, config: str, key_hash: str,
                      'args': ['--config', '/etc/litellm/config.yaml',
                               '--port', str(LITELLM_CONTAINER_PORT)],
                      'envFrom': [{'secretRef': {'name': NAME}}],
+                     **({'env': env} if env else {}),
                      'ports': [{'containerPort': LITELLM_CONTAINER_PORT}],
                      'readinessProbe': {
                          'httpGet': {'path': '/health/liveliness',

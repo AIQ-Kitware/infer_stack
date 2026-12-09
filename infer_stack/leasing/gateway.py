@@ -45,6 +45,17 @@ LITELLM_CONTAINER_PORT = 4000
 LITELLM_CONFIG_FILENAME = 'litellm_config.yaml'
 LITELLM_SERVICE = 'litellm'
 API_KEY_ENV = 'LITELLM_MASTER_KEY'
+ANTHROPIC_CHAT_ENV = 'LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES'
+
+
+def anthropic_transport_env(transport: str) -> dict[str, str]:
+    """Use LiteLLM's own Messages translation switch, not request middleware."""
+    if transport == 'auto':
+        return {}
+    if transport == 'chat-completions':
+        return {ANTHROPIC_CHAT_ENV: 'true'}
+    raise ValueError(f'invalid Anthropic transport: {transport!r}')
+
 # The key LiteLLM encrypts credentials stored in its database with. Unset, it
 # uses the master key -- so rotating the master key would make every
 # DB-stored route undecryptable. `set_master_key` pins it to the pre-rotation
@@ -549,6 +560,7 @@ def _litellm_service(
     dynamic_routing: bool = False,
     salt_key: bool = False,
     key_envs: Sequence[str] = (),
+    anthropic_transport: str = 'auto',
 ) -> dict[str, Any]:
     # Reference the managed key via ${...} rather than baking the literal secret
     # into the compose YAML. Its value lives in the sidecar .env next to the
@@ -581,6 +593,7 @@ def _litellm_service(
         # managed .env, so the fingerprint (which hashes the values a stanza
         # references) recreates the gateway when the key changes.
         environment[name] = '${' + name + '}'
+    environment.update(anthropic_transport_env(anthropic_transport))
     labels = {ENGINE_LABEL: 'litellm'}
     if config_hash is not None:
         # LiteLLM reads its routing config once at startup; the file is bind-
@@ -886,6 +899,7 @@ def render_front_door(
     dynamic_routing: bool,
     dynamic_routes: list[GatewayRoute] | None = None,
     ui_run_as: str | None = None,
+    anthropic_transport: str = 'auto',
 ) -> RenderedFrontDoor:
     """Render the gateway, its database, Open WebUI and the reverse proxy.
 
@@ -955,6 +969,7 @@ def render_front_door(
             dynamic_routing=dynamic_routing,
             salt_key=litellm_salt_key,
             key_envs=route_key_envs([*routes, *(dynamic_routes or [])]),
+            anthropic_transport=anthropic_transport,
         )
 
     # Open WebUI is its own standing front door, rendered whenever ``ui`` is set

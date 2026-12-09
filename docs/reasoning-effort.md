@@ -87,6 +87,16 @@ image intentionally, native effort discovery still works, but do not assume
 that unsupported levels will be normalized. If an active route's metadata is
 missing, `infer-stack apply` can rediscover and publish its llama.cpp capabilities.
 
+For Anthropic Messages requests, the CLI now defaults to the Chat Completions
+translation path. A single-turn response can succeed through llama.cpp's
+Responses endpoint while a second request containing its reasoning history
+fails with `item['content'] is not an array`. On the tested Qwen4 host, the
+LiteLLM environment override forcing Chat Completions allowed a previously
+failing Claude Code session to proceed. Persist that setting with
+`infer-stack config set litellm_anthropic_transport chat-completions` and
+`infer-stack config apply --force`; use `auto` to opt out. Older snapshots keep
+`auto` until the configured change is applied. See [operations](operations.md#anthropic-messages-transport).
+
 Run the opt-in smoke test against a ready reasoning-capable alias:
 
 ```bash
@@ -96,12 +106,16 @@ python scripts/check_reasoning_gateway.py qwen4-35b-a3b-unsloth-iq4-xs-196k-f16-
 
 It checks Chat Completions and Messages, defaults and explicit effort/budget,
 reasoning and answer presence, normal termination, and single message start/stop
-for Messages streams. `--show-thinking` prints the entire received reasoning
+for Messages streams. It also replays the returned thinking blocks (including
+signatures), checks an arithmetic follow-up, and performs a synthetic tool
+call/result round trip with that history. It never executes generated tool
+commands. Use `--single-turn-only` to skip the multi-turn/tool checks for a
+model that does not support tools. `--show-thinking` prints the entire received reasoning
 and answer. The diagnostic makes real inference requests, but neither changes
 configuration nor manages leases. It exits nonzero on failure and reports the
 HTTP error body with the master key redacted. It observes client-visible output;
 check engine/gateway logs to establish the exact forwarded effort. Actual
-behavior with the new image must be verified on the serving host.
+behavior with a new image or transport must be verified on the serving host.
 
 ## llama.cpp: automatic capability discovery
 

@@ -449,6 +449,10 @@ BACKEND_SETTINGS = {
         'Override the managed LiteLLM gateway image (full image reference). '
         'Null restores the bundled pin. Use config apply, or acquire at quiescence.'
     ),
+    'litellm_anthropic_transport': (
+        'Messages translation transport: chat-completions (default) or auto '
+        '(LiteLLM chooses). Null restores the default. Use config apply.'
+    ),
     'postgres_dsn_file': 'Private PostgreSQL authority DSN file; install infer-stack[postgres]. Default is local SQLite.',
     'server_url': 'Canonical infer-stack control API URL for remote client verbs.',
     'server_token_file': 'Private client control credential file path.',
@@ -625,12 +629,17 @@ class ConfigSetCLI(_PathOverridesMixin):
             print(f"warning: '{config.key}' is not a recognized setting "
                   f'(known: {", ".join(known)})')
         settings = load_settings()
-        settings[config.key] = yaml.safe_load(config.value)
+        value = yaml.safe_load(config.value)
+        if config.key == 'litellm_anthropic_transport':
+            from ..leasing.profile import ANTHROPIC_TRANSPORTS
+            if value is not None and value not in ANTHROPIC_TRANSPORTS:
+                raise SystemExit('litellm_anthropic_transport must be auto, chat-completions, or null')
+        settings[config.key] = value
         path = save_settings(settings)
         print(f"set {config.key} = {settings[config.key]!r}  ({path})")
-        if config.key == 'litellm_image':
-            print('Saved; use `infer-stack config status` to compare with the effective image, '
-                  'then `infer-stack config apply` to restart the gateway.')
+        if config.key in ('litellm_image', 'litellm_anthropic_transport'):
+            print('Saved; use `infer-stack config status` to compare with effective gateway '
+                  'settings, then `infer-stack config apply` to restart the gateway.')
         return 0
 
 

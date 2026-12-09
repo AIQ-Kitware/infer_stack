@@ -238,6 +238,20 @@ def _resolve_gateway_images() -> dict[str, str]:
     return {'litellm': image.strip()}
 
 
+def _resolve_anthropic_transport() -> str:
+    from ..paths import get_setting
+    from ..leasing.profile import (
+        ANTHROPIC_TRANSPORT_KEY, ANTHROPIC_TRANSPORTS, DEFAULT_ANTHROPIC_TRANSPORT,
+    )
+
+    value = get_setting(ANTHROPIC_TRANSPORT_KEY)
+    if value is None:
+        return DEFAULT_ANTHROPIC_TRANSPORT
+    if value not in ANTHROPIC_TRANSPORTS:
+        raise SystemExit(f'{ANTHROPIC_TRANSPORT_KEY} must be auto, chat-completions, or null')
+    return value
+
+
 def _make_backend(config, *, interactive: bool = False):
     from ..paths import get_setting
 
@@ -274,6 +288,7 @@ def _make_backend(config, *, interactive: bool = False):
         return ComposeBackend(
             state_dir=data_root() / 'leasing' / 'compose',
             images=images,
+            anthropic_transport=_resolve_anthropic_transport(),
             # None => the backend detects lazily on first placement, so no verb
             # (and especially not the TUI's first frame) blocks on the
             # nvidia-smi subprocess at construction time.
@@ -302,6 +317,7 @@ def _make_backend(config, *, interactive: bool = False):
                 return ClusterGateway(
                     state_dir=data_root() / 'leasing' / 'kubeai-cluster-gateway',
                     images=images,
+                    anthropic_transport=_resolve_anthropic_transport(),
                     namespace=get_setting('kubeai_namespace') or 'kubeai',
                     kubeconfig=get_setting('kubeconfig') or None,
                     run=_default_kubectl_run,
@@ -320,6 +336,7 @@ def _make_backend(config, *, interactive: bool = False):
             return ComposeBackend(
                 state_dir=data_root() / 'leasing' / 'kubeai-gateway',
                 images=images,
+                anthropic_transport=_resolve_anthropic_transport(),
                 inventory={'gpu_count': 0, 'gpus': []},
                 project='infer-stack-gateway',
                 litellm=True,
@@ -3196,7 +3213,7 @@ class RoutesSeedCLI(_ApprovalMixin):
 
 
 class ConfigStatusCLI(_LeasingCommonMixin):
-    """Show configured versus effective gateway image and deferred settings."""
+    """Show configured versus effective gateway settings and deferred settings."""
 
     __command__ = 'status'
     json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
@@ -3211,33 +3228,36 @@ class ConfigStatusCLI(_LeasingCommonMixin):
         print('LiteLLM image:')
         print(f'  configured: {status["configured_image"] or "(no managed gateway)"}')
         print(f'  effective:  {status["effective_image"] or "(none published)"}')
+        print('Anthropic Messages transport:')
+        print(f'  configured: {status["configured_anthropic_transport"] or "(no managed gateway)"}')
+        print(f'  effective:  {status["effective_anthropic_transport"] or "(none published)"}')
         if not status['published']:
             print('  no active recovery profile; the next acquire or stack up adopts settings')
         elif status['publication_pending']:
             print('  publication pending; run `infer-stack apply` to retry it')
-            if status['gateway_image_change']:
+            if status['gateway_settings_change']:
                 force = ' --force' if status['active_leases'] else ''
-                print(f'  to replace the pending image: `infer-stack config apply --replace-pending{force}`')
+                print(f'  to replace pending gateway settings: `infer-stack config apply --replace-pending{force}`')
         elif status['blocked']:
-            print(f'  cannot apply image: {status["blocked"]}')
-        elif status['gateway_image_change']:
+            print(f'  cannot apply gateway settings: {status["blocked"]}')
+        elif status['gateway_settings_change']:
             force = ' --force' if status['active_leases'] else ''
-            print(f'  image change pending: `infer-stack config apply{force}`')
+            print(f'  gateway setting change pending: `infer-stack config apply{force}`')
             print('  gateway restart; loaded models and leases retained in a healthy stack')
         else:
-            print('  image configuration is up to date')
+            print('  gateway configuration is up to date')
         if status['other_settings']:
             print('Other deferred render settings: ' + ', '.join(status['other_settings']))
-            print('  adopted by acquire at quiescence, not by the gateway-image update')
+            print('  adopted by acquire at quiescence, not by the gateway settings update')
         print(f'Active leases: {status["active_leases"]}')
         print('Effective means the published render configuration, not runtime health.')
         return 0
 
 
 class ConfigApplyCLI(_ApprovalMixin):
-    """Apply the configured LiteLLM image without unloading healthy models.
+    """Apply configured LiteLLM settings without unloading healthy models.
 
-    Only the image is adopted; other settings and catalog definitions follow
+    Only the image and Anthropic transport are adopted; other settings and catalog definitions follow
     their usual lifecycle. The gateway restarts, so in-flight requests may be
     interrupted. --force explicitly permits this with active leases.
     """
@@ -3246,7 +3266,7 @@ class ConfigApplyCLI(_ApprovalMixin):
     force = kw.Value(False, isflag=True, help='Allow a gateway restart with active leases.')
     replace_pending = kw.Value(
         False, isflag=True, alias=['replace-pending'],
-        help='Re-approve and apply the entire pending publication with a different image.',
+        help='Re-approve and apply the entire pending publication with different gateway settings.',
     )
     wait = kw.Value(True, isflag=True, help='Wait for the gateway to accept its key.')
     json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
@@ -3259,7 +3279,7 @@ class ConfigApplyCLI(_ApprovalMixin):
         config = cls.cli(argv=argv, data=kwargs)
         controller = _open_controller(config, interactive=True)
         try:
-            rec = controller.apply_gateway_image(
+            rec = controller.apply_gateway_settings(
                 force=bool(config.force), replace_pending=bool(config.replace_pending),
             )
         except ProfileMismatch as ex:
@@ -3276,17 +3296,18 @@ class ConfigApplyCLI(_ApprovalMixin):
             print(json.dumps({**status, 'changed': rec is not None, 'ready': ready}, indent=2))
         else:
             if rec is None:
-                print('No gateway image change needed.' if status['published'] else
+                print('No gateway setting change needed.' if status['published'] else
                       'No active profile; the next acquire or stack up adopts settings.')
             elif rec.publication_pending:
-                print('Gateway image published, runtime apply pending; retry `infer-stack apply`.')
+                print('Gateway settings published, runtime apply pending; retry `infer-stack apply`.')
             else:
                 print(f'Applied LiteLLM image: {status["effective_image"]}')
+                print(f'Anthropic Messages transport: {status["effective_anthropic_transport"]}')
                 if ready is True:
                     print('Gateway accepts the managed key.')
                 elif ready is False:
                     print('Gateway not ready; check `infer-stack status` and gateway logs, '
-                          'or configure the previous image and run `config apply` again.')
+                          'or restore the previous gateway settings and run `config apply` again.')
             if status['other_settings']:
                 print('Other deferred settings unchanged: ' + ', '.join(status['other_settings']))
         if rec is not None and rec.publication_pending:
