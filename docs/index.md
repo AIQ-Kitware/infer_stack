@@ -34,8 +34,8 @@ remains the complete flag reference.
 
 ## Opt-in experiments
 
-- [Private agent replay experiments](agent-replay.md): capture reasoning loops
-  and compare decoding settings in a separate research process and storage root.
+- [Private agent replay experiments](agent-replay.md): inspect and compare captured prompts, capture reasoning loops
+  and compare prompt/decoding settings in a separate research process and storage root.
 
 ## Model-specific recipes
 

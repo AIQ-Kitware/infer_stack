@@ -1,4 +1,4 @@
-"""OpenAI chat transport shared by the recorder and serial trial runner."""
+"""Native chat/messages transport shared by the recorder and serial trial runner."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import requests
 from urllib3.exceptions import HTTPError
 
+from .protocol import RequestRoute
 from .store import SCHEMA, StorageLimit, TraceWriter
 from .stream import Observation, payload_from_bytes
 
@@ -37,13 +38,15 @@ class ChatEndpoint:
             raise ValueError('timeout must be positive')
 
     @contextmanager
-    def request(self, method, route, data=None, *, auth=None):
-        headers = {'Accept-Encoding': 'identity'}
+    def request(self, method, route, data=None, *, auth=None, api_key=None, protocol_headers=None):
+        headers = {'Accept-Encoding': 'identity', **(protocol_headers or {})}
         if data is not None:
             headers['Content-Type'] = 'application/json'
         key = self.auth if self.auth is not None else auth
         if key:
             headers['Authorization'] = key
+        if self.auth is None and api_key:
+            headers['x-api-key'] = api_key
         with requests.Session() as client:
             # Never send private traces through ambient proxies or netrc.
             client.trust_env = False
@@ -70,8 +73,8 @@ def storage_error(exc):
 
 
 def stream_exchange(endpoint: ChatEndpoint, request_bytes, trace: TraceWriter | None,
-                    *, capture_status='recorded', metadata=None, auth=None,
-                    on_headers=None, on_chunk=None, expected_tool=None):
+                    *, capture_status='recorded', metadata=None, auth=None, api_key=None,
+                    route=RequestRoute(), on_headers=None, on_chunk=None, expected_tool=None):
     """Observe an exchange; no tool execution and no production state changes.
 
     Forward bytes before experimental analysis/writes. If capture fails,
@@ -80,16 +83,18 @@ def stream_exchange(endpoint: ChatEndpoint, request_bytes, trace: TraceWriter | 
     (recorder). A missing/partial observation is never a successful trial.
     """
     payload = payload_from_bytes(request_bytes)
-    obs = Observation(payload) if trace is not None else None
+    streaming = payload.get('stream') is True
+    obs = Observation(payload, route=route) if trace is not None and streaming else None
     start = time.monotonic()
-    meta = {**(metadata or {}), 'schema': SCHEMA,
+    meta = {**(metadata or {}), **route.metadata(), 'schema': SCHEMA,
             'created_utc': datetime.now(timezone.utc).isoformat(),
             'base_url': endpoint.base_url,
             'request_sha256': hashlib.sha256(request_bytes).hexdigest(),
             'model': payload.get('model'), 'status': 'incomplete',
             'capture_status': capture_status}
     try:
-        with endpoint.request('POST', '/chat/completions', request_bytes, auth=auth) as response:
+        with endpoint.request('POST', route.path, request_bytes, auth=auth, api_key=api_key,
+                              protocol_headers=route.headers) as response:
             meta['http_status'] = response.status_code
             content_type = response.headers.get('Content-Type', '')
             success = 200 <= response.status_code < 300
@@ -100,7 +105,7 @@ def stream_exchange(endpoint: ChatEndpoint, request_bytes, trace: TraceWriter | 
                 if on_chunk:
                     for chunk in response.iter_content(chunk_size=65536):
                         on_chunk(chunk)
-                meta['status'] = 'not_sse' if success else 'http_error'
+                meta['status'] = ('not_sse' if streaming else 'request_only') if success else 'http_error'
             else:
                 for chunk in response_chunks(response):
                     elapsed = time.monotonic() - start
@@ -120,8 +125,7 @@ def stream_exchange(endpoint: ChatEndpoint, request_bytes, trace: TraceWriter | 
                 if obs is None or meta['capture_status'] != 'recorded':
                     meta['status'] = 'not_observed'
                 else:
-                    meta['status'] = ('complete' if obs.finish is not None and not obs.errors
-                                      and not obs.decoder.partial else 'incomplete')
+                    meta['status'] = 'complete' if obs.complete else 'incomplete'
     except (requests.RequestException, HTTPError, OSError) as exc:
         # Never persist exception strings, which can contain secrets.
         meta['status'] = 'transport_error'

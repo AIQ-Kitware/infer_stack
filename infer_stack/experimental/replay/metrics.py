@@ -53,13 +53,18 @@ def summarize(rows):
         reasoning_tokens = [m['reasoning_tokens'] for m in metrics
                             if isinstance(m['reasoning_tokens'], int)]
         elapsed = [r['elapsed_seconds'] for r in completed]
+        def median_metric(key):
+            values = [m[key] for m in metrics if m.get(key) is not None]
+            return median(values) if values else None
         results.append({'variant': name, 'trials': len(group), 'complete': len(completed),
                         'length_finishes': sum(m['finish_reason'] == 'length' for m in metrics),
                         'reasoning_flagged': sum(m['reasoning_repetition']['repetition_flag'] for m in metrics),
                         'reasoning_observed': sum(m['reasoning_observed'] for m in metrics),
                         'valid_tool_trials': sum(m['well_formed_offered_tool_calls'] > 0 for m in metrics),
-                        'median_completion_tokens': (median([m['completion_tokens'] for m in metrics if m['completion_tokens'] is not None])
-                                                     if any(m['completion_tokens'] is not None for m in metrics) else None),
+                        'median_prompt_tokens': median_metric('prompt_tokens'),
+                        'median_completion_tokens': median_metric('completion_tokens'),
+                        'median_reasoning_chars': median_metric('reasoning_chars'),
+                        'median_text_chars': median_metric('text_chars'),
                         'expected_tool_trials': (sum(m['expected_tool_name_matched'] is True for m in metrics)
                                                  if any(m['expected_tool_name_matched'] is not None for m in metrics) else None),
                         'median_reasoning_chars_before_tool': median(before_tool) if before_tool else None,

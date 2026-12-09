@@ -2,6 +2,17 @@
 We [keep a changelog](https://keepachangelog.com/en/1.0.0/).
 We aim to adhere to [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+### Prompt comparison and controlled agent replay experiments
+
+- Add offline `experiment replay prompt` and `compare` for real system/developer
+  instructions, message history, tools and request parameters, including raw
+  engine-side JSON captures. Add explicit prompt edits and tool-set ablations,
+  offline `--plan-only`, and per-source replay reports.
+- Extend the existing opt-in loopback recorder and replay runner to native
+  Anthropic Messages without translating payloads. Preserve protocol metadata,
+  observe thinking/tool fragments, and retain nonstreaming request-only cases
+  with `--keep all`. No changes to serving or gateway configuration.
+
 ### Persistent Anthropic Messages compatibility
 
 - Manage `litellm_anthropic_transport` in Compose and both KubeAI gateway

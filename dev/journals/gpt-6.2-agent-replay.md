@@ -89,3 +89,33 @@ The ty executable is unavailable and a dependency installation attempt failed
 with DNS resolution; the type corrections are reviewed against the supplied
 19 diagnostics, not independently certified by ty. Run `ty check infer_stack`
 and the optional TUI tests in the user's development environment.
+
+
+## 2026-12-08 20:05:00 -0500
+
+Model: GPT-6.2 (thinking configuration not independently exposed).
+
+The user wants to inspect actual Pi/Claude prompts and test whether instruction
+and tool-set differences contribute to reasoning loops. Their packet capture
+contains both client-side and engine-side requests. Extend the existing
+experimental recorder rather than add production middleware, privileged packet
+capture, or another storage/reporting system. Offline inspection works on the
+existing raw JSON; native Messages capture/replay retains the original route
+and version/beta metadata, not credentials. Anthropic cached input is reported
+separately by the upstream, so include cache-read and cache-creation input in
+prompt token totals when available; do not invent reasoning-token counts.
+
+Prompt variants deliberately require unambiguous literal instruction matches.
+Tool ablations reject prior tool history or forced tool choice. Unmodified
+requests are preserved byte-for-byte when no override is requested. Per-source
+summaries prevent a multi-case experiment from collapsing Pi and Claude into
+one pooled result. Prefer the engine-side captures for controlled seed and
+prompt experiments; native Messages lacks a portable seed field. No native
+Responses support or exact tokenizer-prefix continuation is implemented.
+
+Validated existing replay tests and new native Messages/mock HTTP, prompt
+inspection and edit guards, and per-source report tests. Planned variants on
+both actual engine-side request captures without including their private
+contents in the repository. The runtime CLI integration tests require kwconf
+and ubelt, which were unavailable here; use the real CLI tests in the user's
+environment. No live inference or launcher redirection was performed.

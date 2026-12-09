@@ -27,13 +27,13 @@ class _TraceOutputOptions(kw.Config):
 
 
 class ReplayRecordCLI(_TraceOutputOptions):
-    """Record private streaming chat traces on a loopback-only HTTP endpoint."""
+    """Record private Chat Completions and Messages traces on a loopback-only endpoint."""
     __command__ = 'record'
-    upstream = kw.Value(None, type=str, required=True, help='Explicit existing upstream OpenAI-compatible /v1 base URL.')
+    upstream = kw.Value(None, type=str, required=True, help='Explicit existing upstream /v1 base URL.')
     port = kw.Value(14043, type=int, help='Loopback listen port (0 selects a free port).')
     keep = kw.Value('interesting', type=str, choices=['interesting', 'all'],
-                    help='Retain failures, length stops and flagged repetition, or every stream.')
-    api_key_env = kw.Value(None, type=str, help='Override upstream Bearer auth using this env var; otherwise forward incoming Authorization.')
+                    help='Retain failures, length stops and flagged repetition, or all generation requests.')
+    api_key_env = kw.Value(None, type=str, help='Override upstream Bearer auth; otherwise forward incoming Authorization or x-api-key.')
     timeout = kw.Value(3600, type=int, help='Upstream read timeout, seconds.')
     label = kw.Value(None, type=str, help='Optional private endpoint/build/experiment label.')
 
@@ -101,15 +101,81 @@ class ReplayInspectCLI(kw.Config):
         return 0
 
 
+class ReplayPromptCLI(kw.Config):
+    """Show actual captured system/developer instructions; private content."""
+    __command__ = 'prompt'
+    path = kw.Value(None, position=1, type=str, help='Raw request, case or capture root (latest request by default).')
+    all_messages = kw.Value(False, isflag=True, help='Include all messages and their metadata, including private history.')
+    tools = kw.Value(False, isflag=True, help='Include complete tool definitions.')
+    summary = kw.Value(False, isflag=True, help='Show JSON request sizes and parameters rather than prompt text.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from .._log import configure_logging
+        from ..experimental.replay import prompts
+        from ..experimental.replay.store import default_root
+
+        config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
+        try:
+            path, raw, payload = prompts.read_request(config.path or default_root() / 'captures')
+            logger.info('Reading private request {}', path)
+            if config.summary:
+                print(json.dumps(prompts.summary(raw, payload), indent=2, ensure_ascii=False))
+            else:
+                print(prompts.render_prompt(payload, all_messages=config.all_messages, tools=config.tools), end='')
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.error('Prompt inspection failed ({})', type(exc).__name__)
+            raise SystemExit(1) from None
+        return 0
+
+
+class ReplayCompareCLI(kw.Config):
+    """Compare captured request sizes, parameters and optionally prompt text."""
+    __command__ = 'compare'
+    left = kw.Value(None, position=1, type=str, required=True, help='Left request or capture directory.')
+    right = kw.Value(None, position=2, type=str, required=True, help='Right request or capture directory.')
+    diff = kw.Value(False, isflag=True, help='Print a unified diff of private system/developer instructions.')
+    all_messages = kw.Value(False, isflag=True, help='Include all message history in the diff.')
+    tools = kw.Value(False, isflag=True, help='Include complete tool definitions in the diff.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from .._log import configure_logging
+        from ..experimental.replay import prompts
+
+        config = cls.cli(argv=argv, data=kwargs)
+        logger = configure_logging()
+        try:
+            if not config.left or not config.right:
+                raise ValueError('provide both requests')
+            if (config.all_messages or config.tools) and not config.diff:
+                raise ValueError('--all-messages and --tools require --diff')
+            a, raw_a, pa = prompts.read_request(config.left)
+            b, raw_b, pb = prompts.read_request(config.right)
+            logger.info('Comparing private requests {} and {}', a, b)
+            print(json.dumps({'left': prompts.summary(raw_a, pa), 'right': prompts.summary(raw_b, pb)},
+                             indent=2, ensure_ascii=False))
+            if config.diff:
+                print(prompts.compare(pa, pb, all_messages=config.all_messages, tools=config.tools), end='')
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.error('Prompt comparison failed ({})', type(exc).__name__)
+            raise SystemExit(1) from None
+        return 0
+
+
 class ReplayRunCLI(_TraceOutputOptions):
     """Replay captured requests against an explicitly selected running endpoint."""
     __command__ = 'run'
     cases = kw.Value([], nargs='+', position=1, type=str,
-                     help='Capture directories or raw chat request JSON files.')
-    base_url = kw.Value(None, type=str, required=True,
-                        help='Explicit target /v1 URL; must be trusted with captured content.')
+                     help='Capture directories or raw request JSON files.')
+    protocol = kw.Value(None, type=str, choices=['chat', 'messages'],
+                        help='Native protocol for raw JSON (default chat); recorded cases retain their route.')
+    base_url = kw.Value(None, type=str,
+                        help='Explicit target /v1 URL (required except for --plan-only).')
     model = kw.Value(None, type=str, help='Override model alias for every trial; defaults to recorded alias.')
-    matrix = kw.Value(None, type=str, help='YAML/JSON sampler variant mapping; defaults to unchanged baseline.')
+    matrix = kw.Value(None, type=str, help='YAML/JSON sampler and prompt variant mapping; defaults to unchanged baseline.')
+    plan_only = kw.Value(False, isflag=True, help='Validate and print per-trial request summaries without sending or storing anything.')
     seeds = kw.Value(None, type=str, help='Comma-separated paired sampler seeds. Default: retain recorded seed or omission.')
     max_tokens = kw.Value(None, type=int, help='Optional common output cap across all trials (not a loop mitigation).')
     expect_tool = kw.Value(None, type=str, help='Optional expected offered tool name (not argument/semantic validation).')
@@ -130,19 +196,27 @@ class ReplayRunCLI(_TraceOutputOptions):
         config = cls.cli(argv=argv, data=kwargs)
         logger = configure_logging()
         try:
-            if not config.cases or not config.base_url:
-                raise ValueError('provide cases and --base-url explicitly')
-            endpoint = ChatEndpoint(config.base_url, _authorization(config.api_key_env), config.timeout)
+            if not config.cases or (not config.plan_only and not config.base_url):
+                raise ValueError('provide cases and --base-url explicitly (unless --plan-only)')
             variants = runner.load_variants(yaml.safe_load(Path(config.matrix).expanduser().read_text())
                                             if config.matrix else {'variants': {'baseline': {}}})
             seeds = None if config.seeds is None else [int(x) for x in config.seeds.split(',')]
             if seeds is not None and (not seeds or len(set(seeds)) != len(seeds)):
                 raise ValueError('paired seeds must be distinct')
             root = Path(config.output).expanduser() if config.output else default_root() / 'runs'
-            sources = runner.load_sources(config.cases)
+            sources = runner.load_sources(config.cases, protocol=config.protocol)
             def trials():
                 return runner.plan_trials(sources, variants, seeds=seeds,
                                           model=config.model, max_tokens=config.max_tokens)
+            if config.plan_only:
+                from ..experimental.replay import prompts
+                from ..experimental.replay.stream import payload_from_bytes
+                rows = [{'source_request_sha256': t.source_sha256, 'variant': t.variant,
+                         'seed_override': t.seed, 'request_route': t.route.path,
+                         'request': prompts.summary(t.body, payload_from_bytes(t.body))} for t in trials()]
+                print(json.dumps(rows, indent=2, ensure_ascii=False))
+                return 0
+            endpoint = ChatEndpoint(config.base_url, _authorization(config.api_key_env), config.timeout)
             # Validate before touching the endpoint; lazily generate one trial at a time.
             for _ in trials():
                 pass
@@ -152,7 +226,8 @@ class ReplayRunCLI(_TraceOutputOptions):
                     expected_tool=config.expect_tool,
                     on_start=lambda path: print_artifact_path('Private replay run', path),
                     on_trial=lambda i, t: logger.info('Replay trial {} (case {})', i, t.source_sha256[:12]))
-            print(json.dumps(report['summary'], indent=2))
+            print(json.dumps(report['summary'] if len(report['per_source']) <= 1 else
+                             {'per_source': report['per_source'], 'pooled': report['summary']}, indent=2))
             print_artifact_path('Replay report', run / 'report.json')
             if report['status'] != 'complete':
                 logger.error('Replay experiment incomplete ({})', report['stopped'] or 'failed observations')
@@ -168,6 +243,8 @@ class ReplayModalCLI(kw.ModalCLI):
     __command__ = 'replay'
     record = ReplayRecordCLI
     inspect = ReplayInspectCLI
+    prompt = ReplayPromptCLI
+    compare = ReplayCompareCLI
     run = ReplayRunCLI
 
 

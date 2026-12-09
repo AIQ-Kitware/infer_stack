@@ -2,13 +2,12 @@
 
 The existing `benchmark run` measures synthetic performance and cache reuse.
 `experiment replay` instead measures generation behavior on a captured, real
-chat-completions request. In particular, a long-context agent can repeatedly
+Chat Completions or Anthropic Messages request. In particular, a long-context agent can repeatedly
 announce an intended action without issuing its tool call. A replay corpus
 makes that behavior investigable without reproducing the entire agent run.
 
 This is a separately invoked experimental subsystem, not an autonomous agent,
-serving policy, loop-abort mechanism, or weight editor. It uses a running OpenAI-compatible
-chat endpoint; acquire the desired endpoint first. Prefer an explicitly leased
+serving policy, loop-abort mechanism, or weight editor. It uses an explicitly selected running chat or Messages endpoint; acquire the desired endpoint first. Prefer an explicitly leased
 experimental endpoint or a dedicated GPU for replay sweeps: replay is serial,
 but can still contend with production traffic when you choose a shared endpoint.
 It does not acquire, release, restart, or reconfigure deployments. There are no changes to the
@@ -26,15 +25,28 @@ infer-stack experiment replay record --upstream "$UPSTREAM" --port 14043
 
 Point Pi's OpenAI-compatible provider at `http://127.0.0.1:14043/v1` while
 keeping the same model alias, API key and other request settings. The recorder
-forwards the client's Authorization header by default. If the upstream key
+forwards the client's Authorization or x-api-key header by default. If the upstream key
 must differ, set an environment variable and pass its name with `--api-key-env`.
 Never put keys in command arguments or base URLs.
 
+For Claude Code, set the Anthropic base URL to the recorder's root,
+`http://127.0.0.1:14043` (without `/v1`), keeping its existing model and
+authentication. The recorder must be reachable on the client's loopback
+interface: run it on the client machine/VM or use a trusted local tunnel.
+A managed launcher that hardcodes its URL must be configured separately.
+Starting the recorder does not modify any harness configuration.
+
 The endpoint URL is required explicitly: no fallback to the normal gateway.
-The recorder supports GET `/v1/models` and JSON POST `/v1/chat/completions`.
-Nonstreaming chat and model-list probes pass through without being recorded.
-Other API routes (including Responses, embeddings, Anthropic, administrative
-routes and custom gateway headers) are not supported. The recorder is for a
+The recorder supports GET `/v1/models` and JSON POST `/v1/chat/completions`,
+`/v1/messages`, and `/v1/messages/count_tokens` (Messages also accepts
+`?beta=true`). Messages requests preserve the native path and the
+`anthropic-version` and `anthropic-beta` headers. No protocol translation is
+performed. Model-list and token-count probes pass through without being
+recorded. With `--keep all`, nonstreaming generation requests are retained as
+`request_only` cases: their bodies can be inspected, but their response and
+replay metrics are not retained. Otherwise nonstreaming requests pass through.
+Responses, embeddings, administrative routes, arbitrary query strings and
+other custom gateway headers are not supported. The recorder is for a
 trusted single-user host/VM; it is not an authentication boundary or a public
 reverse proxy. It binds only to IPv4 loopback, rejects browser-originated
 requests and foreign Host headers, and does not follow upstream redirects.
@@ -65,7 +77,8 @@ These limits govern research artifacts, not model output length.
 
 **Privacy:** The private capture directory contains full prompts, messages,
 tool schemas, tool results and model-generated reasoning/text, which may
-include proprietary code or secrets. HTTP credentials/headers are not saved,
+include proprietary code or secrets. HTTP authentication headers are not saved; only the Messages protocol-version
+and beta headers are retained,
 but the recorder cannot redact secrets embedded in request or SSE content
 without changing the experiment. Keep it outside repositories, shared storage,
 public logs and normal `benchmark export` ZIPs. New case directories are mode
@@ -88,7 +101,8 @@ infer-stack experiment replay inspect /path/to/case-directory
 ```
 
 Each retained case has `request.json` (the exact received JSON body),
-`response.sse` (the decoded upstream SSE bytes, if the upstream returned SSE),
+`request_protocol.json` (noncredential route metadata, including for unfinished
+captures), `response.sse` (the decoded upstream SSE bytes, if the upstream returned SSE),
 and `manifest.json` (final status, request SHA-256, optional run label and
 observations). Unfinalized cases can be inspected from the available bytes.
 The inspect command prints metrics, not raw prompts or outputs. An HTTP error
@@ -113,7 +127,41 @@ tools and the arguments parse as a JSON object; it does not certify schema
 conformance, semantic correctness, or successful execution. A stream ending
 with `finish_reason=length` is a completed observation, not an HTTP failure.
 
-## 3. Replay and compare
+## 3. Inspect and compare prompts
+
+Use the actual captured request JSON rather than asking a model to describe
+its instructions. The inspection commands work offline on a case directory,
+a raw JSON request (including engine-side packet captures), or a capture root
+(the newest request by file modification time). The default `prompt` source
+is the private capture root.
+
+```sh
+infer-stack experiment replay prompt
+infer-stack experiment replay prompt "$CASE" --summary
+infer-stack experiment replay prompt "$CASE" --all-messages --tools | less
+infer-stack experiment replay compare "$PI_REQUEST" "$CLAUDE_REQUEST"
+infer-stack experiment replay compare "$PI_REQUEST" "$CLAUDE_REQUEST" --diff --all-messages --tools | less
+```
+
+By default `prompt` shows top-level Messages system content and Chat
+Completions system/developer messages, preserving text and structured block
+metadata. `--all-messages` also reveals user/assistant messages, tool history,
+and injected environment reminders that may not be in the system role.
+`--tools` includes schemas. Comparison reports request hashes, byte/character
+sizes, role counts, tool names and requested parameters; `--diff` explicitly
+prints a unified diff of the selected private content. These are request-level
+observations, **not** a count of rendered model tokens. Treat all such outputs
+as private. Use `umask 077` before redirecting to files.
+
+The loopback recorder captures traffic at the client-to-upstream boundary
+that you explicitly configure. If upstream is LiteLLM, it records what the
+client sent, not the translated engine request. For a controlled engine-side
+comparison, use already captured engine-side request JSON (e.g. the decoded
+HTTP bodies from a private packet capture) or a recorder explicitly placed at
+that boundary. There is no privileged passive traffic capture, automatic
+production routing change, or chat-template rendering in this feature.
+
+## 4. Replay and compare
 
 Start with a single capture and an unchanged baseline to check that the
 workload fits and the backend accepts the original request:
@@ -124,7 +172,13 @@ infer-stack experiment replay run "$CASE" --base-url "$UPSTREAM"
 ```
 
 For a gateway needing a key, add `--api-key-env LITELLM_MASTER_KEY` (or the
-name of the actual key environment variable). `--model` explicitly selects a
+name of the actual key environment variable); that variable must be exported.
+The native protocol and noncredential Messages headers are restored from a
+capture's metadata. When using raw Messages JSON without capture metadata,
+select `--protocol messages` explicitly (API version `2023-06-01`, no beta
+headers assumed). Raw Chat Completions JSON uses `--protocol chat` or the
+default. There is no cross-protocol request conversion. Only streaming
+requests are replayable. `--model` explicitly selects a
 different served model. `--label` can record the checkpoint revision, quantization,
 KV cache precision, backend build and experimental conditions. The actual
 request is saved for each trial. A label is not backend attestation.
@@ -141,12 +195,16 @@ infer-stack experiment replay run "$CASE" \
 
 Supply multiple case directories or chat request JSON paths as positionals to
 use a corpus. Each matrix is a mapping of names to experimental request
-fields. The runner keeps messages, tools, stops, and output budget unchanged,
-merging only explicitly requested sampler/template fields. If necessary,
+fields. The runner keeps messages, tools, stops, and output budget unchanged
+unless an allowed experimental field explicitly selects a change. Messages
+supports a narrower field set (temperature, top-p, top-k, thinking,
+output_config and prompt edits); `--seeds` is intentionally rejected for native
+Messages because the protocol does not expose a portable seed field. Use
+engine-side Chat Completions captures for paired seed experiments; repeating
+native requests is not a matched-seed experiment. If necessary,
 `--max-tokens` overrides the cap identically for every trial; the default is
 no change. Without `--seeds`, the recorded seed (or omission) is preserved.
-Requested seeds need not guarantee reproducible results. The unchanged
-baseline sends the original request bytes. `--expect-tool` is an optional
+Requested seeds need not guarantee reproducible results. An unchanged baseline without any overrides sends the original request bytes. `--expect-tool` is an optional
 name-only check; inspect actual arguments when correctness matters.
 
 Trials run serially, in case/seed/variant order. The CLI prints content-free
@@ -157,6 +215,41 @@ is recorded and yields a nonzero exit status at the end. A capture failure
 stops the remaining experiment so it does not consume inference resources
 without recording evidence. Looping and length finishes are measured outcomes, not runner errors. `replay inspect` can also
 inspect the run directory.
+
+To test whether instruction wording or tool selection contributes to looping,
+use the same original request with an unchanged control and one explicit edit:
+
+```sh
+infer-stack experiment replay run "$PI_REQUEST" "$CLAUDE_REQUEST" \
+    --matrix examples/experiments/qwen4-replay-prompts.yaml \
+    --seeds 17,19,23 --plan-only
+
+infer-stack experiment replay run "$PI_REQUEST" "$CLAUDE_REQUEST" \
+    --base-url "$UPSTREAM" \
+    --api-key-env LITELLM_MASTER_KEY \
+    --matrix examples/experiments/qwen4-replay-prompts.yaml \
+    --seeds 17,19,23
+```
+
+The paired example assumes both files contain engine-side Chat Completions
+requests. `--plan-only` validates the matrix offline, prints per-trial request
+hashes and sizes, and makes no network requests or writes. `system_append`
+adds text to the last editable system/developer text slot (or adds a new
+system instruction if none exists). `system_replacements` takes a list of
+literal `find`/`replace` pairs; each must match exactly once in instruction
+text, never in user or assistant history. `tools_keep` retains a named subset
+of offered schemas, in original order (an empty list removes the offered
+tools). It rejects unknown/duplicate names, forced tool choice and requests
+with prior tool calls/results. Tool descriptions elsewhere in the prompt are
+not rewritten. These are targeted edits, not general message rewriting.
+
+`report.json` contains both pooled variant metrics and `per_source` results
+keyed by original request SHA-256 and native route. Use `per_source` when
+comparing Pi versus Claude; pooling unlike prompts is not a matched
+comparison. For a fair test, collect fresh requests in the same repository
+with the same task, model, inference parameters and output cap. A captured
+conversation is not necessarily matched just because the last user message
+is the same. Use independent task correctness checks alongside loop metrics.
 
 The example sampler matrix changes one field at a time. It deliberately does
 not cut the reasoning budget. For additional backend-specific experiments,
@@ -177,19 +270,21 @@ compare it alongside tool-call rate. Check that a valid action actually
 solves the intended task. For math, add independent Lean proof consumers;
 this tool does not execute any generated tool calls.
 
-## 4. Implementation boundary
+## 5. Implementation boundary
 
 The only production-side integration is the `experiment` command descriptor in
 `infer_stack.cli`. Its leaf commands import implementation modules inside
 `main`. The existing `benchmark` commands, ledger, deployment/lease code,
 server processes, model catalog and serving defaults are unchanged.
 
-The replay implementation has six concrete modules, with no generic research
+The replay implementation uses small concrete modules, with no generic research
 framework:
 
 | Module | Responsibility |
 | --- | --- |
-| `stream.py` | Decode SSE framing and observe chat fields, independent of network and storage |
+| `stream.py` | Decode SSE framing and observe native Chat Completions and Messages fields |
+| `protocol.py` | Fixed native paths and noncredential Messages metadata |
+| `prompts.py` | Offline inspection, comparisons and explicit instruction/tool edits |
 | `metrics.py` | Pure repetition measurements and aggregate outcome summaries |
 | `store.py` | Private artifact format, writer ownership, bounded payload storage and read-only inspection |
 | `transport.py` | Explicit already-running HTTP endpoint and shared stream recording |
@@ -211,7 +306,7 @@ dependencies. Infer-stack can launch the resulting separately named/pinned
 model variants using its normal catalog interfaces. Do not require those
 research libraries for `pip install infer-stack`.
 
-## 5. What comes next
+## 6. What comes next
 
 This first version is request-level replay, not a snapshot of the exact
 rendered tokenizer sequence or engine KV/RNG state. It does not guarantee

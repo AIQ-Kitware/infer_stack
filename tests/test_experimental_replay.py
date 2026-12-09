@@ -408,3 +408,238 @@ def test_research_import_boundary():
                 assert 'experimental.replay' not in module, rel
                 if module.endswith('experimental'):
                     assert not any(a.name == 'replay' for a in node.names), rel
+
+
+MESSAGES_PAYLOAD = {
+    'model': 'mock-model', 'stream': True, 'max_tokens': 4096,
+    'system': [{'type': 'text', 'text': 'Be useful.\nChoose a tool.',
+                'cache_control': {'type': 'ephemeral'}}],
+    'messages': [{'role': 'user', 'content': 'Read the proof.'}],
+    'tools': [{'name': 'ctx_read', 'input_schema': {'type': 'object'}},
+              {'name': 'ctx_search', 'input_schema': {'type': 'object'}}],
+    'thinking': {'type': 'adaptive', 'display': 'summarized'},
+    'output_config': {'effort': 'high'},
+}
+
+
+def messages_event(kind, **fields):
+    return ('event: ' + kind + '\ndata: ' + json.dumps({'type': kind, **fields}) + '\n\n').encode()
+
+
+def messages_stream(*, duplicate_start=False, omit_stop=False):
+    start = messages_event('message_start', message={'usage': {'input_tokens': 4, 'cache_read_input_tokens': 39}})
+    result = start * (2 if duplicate_start else 1)
+    result += messages_event('content_block_start', index=0, content_block={'type': 'thinking', 'thinking': 'Plan: '})
+    result += messages_event('content_block_delta', index=0, delta={'type': 'thinking_delta', 'thinking': LOOP})
+    result += messages_event('content_block_delta', index=0, delta={'type': 'signature_delta', 'signature': 'opaque'})
+    result += messages_event('content_block_stop', index=0)
+    result += messages_event('content_block_start', index=1, content_block={'type': 'tool_use', 'id': 'tool-1', 'name': 'ctx_read', 'input': {}})
+    result += messages_event('content_block_delta', index=1, delta={'type': 'input_json_delta', 'partial_json': '{"path":'})
+    result += messages_event('content_block_delta', index=1, delta={'type': 'input_json_delta', 'partial_json': '"proof.lean"}'})
+    result += messages_event('content_block_stop', index=1)
+    result += messages_event('message_delta', delta={'stop_reason': 'tool_use'}, usage={'output_tokens': 1200})
+    if not omit_stop:
+        result += messages_event('message_stop')
+    return result
+
+
+def test_messages_observation_preserves_reasoning_and_tool_fragments():
+    from infer_stack.experimental.replay.protocol import RequestRoute
+    route = RequestRoute.for_protocol('messages')
+    obs = Observation(MESSAGES_PAYLOAD, route=route)
+    for byte in messages_stream():
+        obs.feed(bytes([byte]), elapsed=0.5)
+    m = obs.metrics('ctx_read')
+    assert obs.complete and m['done_seen']
+    assert m['message_starts'] == m['message_stops'] == 1
+    assert m['reasoning_chars'] == m['reasoning_chars_before_tool'] == len('Plan: ' + LOOP)
+    assert m['expected_tool_name_matched'] and m['well_formed_offered_tool_calls'] == 1
+    assert m['native_stop_reason'] == 'tool_use' and m['finish_reason'] == 'tool_calls'
+    assert m['prompt_tokens'] == 43 and m['completion_tokens'] == 1200
+    assert m['reasoning_tokens'] is None
+    for kwargs in ({'duplicate_start': True}, {'omit_stop': True}):
+        broken = Observation(MESSAGES_PAYLOAD, route=route)
+        broken.feed(messages_stream(**kwargs))
+        assert not broken.complete
+
+
+def test_messages_capture_and_replay_keep_protocol_and_private_body(tmp_path):
+    from infer_stack.experimental.replay.protocol import RequestRoute
+    calls = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            calls.append((self.path, body, self.headers.get('x-api-key'),
+                          self.headers.get('Authorization'), self.headers.get('anthropic-version'),
+                          self.headers.get('anthropic-beta')))
+            self.send_response(200)
+            payload = json.loads(body)
+            is_stream = payload.get('stream') is True and 'count_tokens' not in self.path
+            self.send_header('Content-Type', 'text/event-stream' if is_stream else 'application/json')
+            self.end_headers()
+            data = messages_stream() if is_stream else b'{"input_tokens":43}'
+            for i in range(0, len(data), 101):
+                self.wfile.write(data[i:i + 101])
+                self.wfile.flush()
+
+    body = json.dumps(MESSAGES_PAYLOAD, indent=3).encode()
+    headers = {'Content-Type': 'application/json', 'x-api-key': 'private-key',
+               'anthropic-version': '2023-06-01', 'anthropic-beta': 'example-beta'}
+    with running(ThreadingHTTPServer(('127.0.0.1', 0), Handler)) as url:
+        with TraceStore(tmp_path / 'captures') as store, running(
+                make_recorder(ChatEndpoint(url, timeout=5), store, keep='all')) as recorder:
+            resp = requests.post(recorder + '/messages?beta=true', data=body, headers=headers, timeout=5)
+            assert resp.content == messages_stream()
+            assert resp.status_code == 200
+            (case,) = store.root.glob('case-*')
+            assert (case / 'request.json').read_bytes() == body
+            assert (case / 'response.sse').read_bytes() == resp.content
+            meta = json.loads((case / 'manifest.json').read_text())
+            assert meta['status'] == 'complete' and meta['request_route'] == '/messages?beta=true'
+            assert meta['protocol_headers'] == {'anthropic-version': '2023-06-01', 'anthropic-beta': 'example-beta'}
+            assert 'private-key' not in json.dumps(meta)
+            assert 'private-key' not in (case / 'request_protocol.json').read_text()
+            assert calls[0] == ('/v1/messages?beta=true', body, 'private-key', None, '2023-06-01', 'example-beta')
+            # Count-token probes are forwarded but not captured as generations.
+            resp = requests.post(recorder + '/messages/count_tokens?beta=true', data=body, headers=headers, timeout=5)
+            assert resp.json() == {'input_tokens': 43}
+            assert list(store.root.glob('case-*')) == [case]
+            # Auxiliary nonstreaming requests are still useful for prompt inspection.
+            resp = requests.post(recorder + '/messages', json={**MESSAGES_PAYLOAD, 'stream': False}, headers=headers, timeout=5)
+            assert resp.json() == {'input_tokens': 43}
+            assert {r['status'] for r in inspect_traces(store.root)} == {'complete', 'request_only'}
+            assert requests.post(recorder + '/messages?untrusted=1', data=body, headers=headers, timeout=5).status_code == 404
+        # Preserve the native protocol even if capture was interrupted before finalization.
+        (case / 'manifest.json').unlink()
+        assert inspect_traces(case)[0]['metrics']['reasoning_observed']
+        (source,) = runner.load_sources([case / 'request.json'])
+        assert source.route == RequestRoute('/messages?beta=true', meta['protocol_headers'])
+        variants = {'baseline': {}, 'append': {'system_append': 'Act when ready.'}}
+        trials = list(runner.plan_trials([source], variants))
+        assert trials[0].body == body
+        with TraceStore(tmp_path / 'runs') as store:
+            _, report = runner.run_trials(ChatEndpoint(url, 'Bearer replay-key', 5), store, trials)
+        assert report['status'] == 'complete'
+        assert calls[3] == ('/v1/messages?beta=true', body, None, 'Bearer replay-key', '2023-06-01', 'example-beta')
+        assert json.loads(calls[4][1])['system'][0]['text'].endswith('Act when ready.')
+        assert len(report['per_source']) == 1
+    for case_file in case.iterdir():
+        assert stat.S_IMODE(case_file.stat().st_mode) == 0o600
+
+
+def test_prompt_inspection_and_exact_ablation(tmp_path):
+    import copy
+    from infer_stack.experimental.replay import prompts
+    from infer_stack.experimental.replay.protocol import RequestRoute
+    original = copy.deepcopy(MESSAGES_PAYLOAD)
+    original['messages'].append({'role': 'user', 'content': 'private history'})
+    raw = json_bytes(original)
+    source = tmp_path / 'native.json'
+    source.write_bytes(raw)
+    path, loaded, p = prompts.read_request(source)
+    assert path == source and loaded == raw
+    assert 'Be useful.\nChoose a tool.' in prompts.render_prompt(p)
+    assert 'private history' not in prompts.render_prompt(p)
+    assert 'private history' in prompts.render_prompt(p, all_messages=True)
+    assert 'ctx_search' in prompts.render_prompt(p, tools=True)
+    assert prompts.summary(raw, p)['instruction_text_chars'] == len(original['system'][0]['text'])
+    changes = {'system_replacements': [{'find': 'Choose a tool.', 'replace': 'Act now.'}],
+               'system_append': 'Do not re-derive known facts.', 'tools_keep': ['ctx_read']}
+    with pytest.raises(ValueError, match='protocol messages'):
+        runner.load_sources([source])
+    (src,) = runner.load_sources([source], protocol='messages')
+    base, variant = list(runner.plan_trials([src], {'baseline': {}, 'edit': changes}))
+    modified = json.loads(variant.body)
+    assert base.body == raw and p == original
+    assert modified['messages'] == original['messages']
+    assert modified['system'][0]['text'] == 'Be useful.\nAct now.\n\nDo not re-derive known facts.'
+    assert modified['system'][0]['cache_control'] == original['system'][0]['cache_control']
+    assert modified['tools'] == original['tools'][:1]
+    assert 'private history' not in prompts.compare(p, modified)
+    assert '-Choose a tool.' in prompts.compare(p, modified)
+    assert '+Act now.' in prompts.compare(p, modified)
+    with pytest.raises(ValueError, match='seed'):
+        list(runner.plan_trials([src], {'baseline': {}}, seeds=[17]))
+    with pytest.raises(ValueError, match='allowlist'):
+        list(runner.plan_trials([src], {'bad': {'dry_multiplier': 1.0}}))
+    for value in ('missing', 'private history'):
+        with pytest.raises(ValueError, match='exactly once'):
+            list(runner.plan_trials([src], {'bad': {'system_replacements': [{'find': value, 'replace': ''}]}}))
+    bad = copy.deepcopy(original)
+    bad['system'][0]['text'] += ' Choose a tool.'
+    with pytest.raises(ValueError, match='exactly once'):
+        list(runner.trial_payloads(bad, {'bad': changes}, route=src.route))
+    for message in ({'role': 'assistant', 'content': [{'type': 'tool_use', 'name': 'ctx_read', 'input': {}}]},
+                    {'role': 'tool', 'content': 'result'}):
+        bad = {**original, 'messages': [*original['messages'], message]}
+        with pytest.raises(ValueError, match='tool history'):
+            list(runner.trial_payloads(bad, {'bad': {'tools_keep': []}}, route=src.route))
+    with pytest.raises(ValueError, match='forced tool choice'):
+        list(runner.trial_payloads({**original, 'tool_choice': {'type': 'tool', 'name': 'ctx_read'}},
+                                   {'bad': {'tools_keep': []}}, route=src.route))
+    with pytest.raises(ValueError, match='unique known'):
+        list(runner.trial_payloads(original, {'bad': {'tools_keep': ['not-a-tool']}}, route=src.route))
+    for bad in ('https://example.com/v1/messages', '/messages?api_key=secret'):
+        with pytest.raises(ValueError):
+            RequestRoute(bad)
+    with pytest.raises(ValueError):
+        RequestRoute('/messages', {'authorization': 'private'})
+
+
+def test_chat_prompt_variants_do_not_edit_user_or_implicit_fields():
+    from infer_stack.experimental.replay import prompts
+    base = {**PAYLOAD, 'messages': [{'role': 'system', 'content': 'Read repository rules.'},
+                                     {'role': 'developer', 'content': [{'type': 'text', 'text': 'Use tools.'}]},
+                                     {'role': 'user', 'content': 'Use tools.'}]}
+    variants = {'base': {}, 'edit': {'system_replacements': [{'find': 'Use tools.', 'replace': 'Act.'}],
+                                      'system_append': 'Stop repeating.'}, 'no-tools': {'tools_keep': []}}
+    baseline, edit, ablation = [p for _, _, p in runner.trial_payloads(base, variants)]
+    assert baseline == base
+    assert edit['messages'][1]['content'][0]['text'] == 'Act.\n\nStop repeating.'
+    assert edit['messages'][2] == base['messages'][2]
+    assert ablation['messages'] == base['messages'] and 'tools' not in ablation
+    assert edit['max_tokens'] == base['max_tokens'] and edit['chat_template_kwargs'] == base['chat_template_kwargs']
+    assert prompts.render_prompt(base).count('Use tools.') == 1
+    # New system instruction if the original request has none.
+    _, _, edited = next(runner.trial_payloads(PAYLOAD, {'new': {'system_append': 'Act now.'}}))
+    assert edited['messages'][0] == {'role': 'system', 'content': 'Act now.'}
+
+
+def test_report_separates_distinct_prompt_sources(tmp_path, upstream):
+    url, calls = upstream
+    first = json_bytes(PAYLOAD)
+    second_payload = {**PAYLOAD, 'messages': [{'role': 'user', 'content': 'Another question.'}]}
+    second = json_bytes(second_payload)
+    with TraceStore(tmp_path) as store:
+        _, report = runner.run_trials(ChatEndpoint(url, timeout=5), store,
+                                      runner.plan_trials([(first, PAYLOAD), (second, second_payload)], {'baseline': {}}))
+    assert report['status'] == 'complete' and len(calls) == 2
+    assert len(report['per_source']) == 2 and report['summary'][0]['trials'] == 2
+    assert all(group['summary'][0]['trials'] == 1 for group in report['per_source'])
+
+
+def test_cli_prompt_compare_and_offline_plan(tmp_path, capsys, monkeypatch):
+    pytest.importorskip('kwconf')
+    pytest.importorskip('ubelt')
+    from infer_stack.cli.commands_experiment import ReplayCompareCLI, ReplayPromptCLI, ReplayRunCLI
+    from infer_stack._log import logger
+    monkeypatch.setattr('infer_stack._log.configure_logging', lambda: logger)
+    a, b = tmp_path / 'a.json', tmp_path / 'b.json'
+    a.write_bytes(json_bytes({**PAYLOAD, 'messages': [{'role': 'system', 'content': 'First.'}, *PAYLOAD['messages']]}))
+    b.write_bytes(json_bytes({**PAYLOAD, 'messages': [{'role': 'system', 'content': 'Second.'}, *PAYLOAD['messages']]}))
+    assert ReplayPromptCLI.main(argv=[str(a)]) == 0
+    assert 'First.' in capsys.readouterr().out
+    assert ReplayCompareCLI.main(argv=[str(a), str(b), '--diff']) == 0
+    assert '+Second.' in capsys.readouterr().out
+    matrix = tmp_path / 'matrix.yaml'
+    matrix.write_text('variants:\n  baseline: {}\n  act:\n    system_append: Act now.\n')
+    out = tmp_path / 'not-created'
+    assert ReplayRunCLI.main(argv=[str(a), '--matrix', str(matrix), '--plan-only', '--output', str(out)]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [r['variant'] for r in rows] == ['baseline', 'act']
+    assert rows[1]['request']['instruction_text_chars'] > rows[0]['request']['instruction_text_chars']
+    assert not out.exists()

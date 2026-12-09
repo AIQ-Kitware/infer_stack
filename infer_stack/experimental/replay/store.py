@@ -117,12 +117,16 @@ class TraceStore:
             raise ValueError('artifact directory must be within trace root')
         return Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
 
-    def begin(self, body, *, parent=None, prefix='case-'):
+    def begin(self, body, *, parent=None, prefix='case-', route=None):
         # Do not leave an empty directory for each rejected request at quota.
         self.reserve(len(body))
         case = None
         try:
             case = self.new_directory(prefix, parent=parent)
+            # Persist noncredential protocol metadata before publishing the
+            # request, so interrupted captures remain inspectable/replayable.
+            if route is not None:
+                private_write(case / 'request_protocol.json', json_bytes(route.metadata()))
             private_write(case / 'request.json', body)
         except BaseException:
             if case is not None:
@@ -167,6 +171,16 @@ class TraceWriter:
         pending.rename(self.path / 'manifest.json')
 
 
+def read_route(case):
+    """Read an existing capture's protocol, including unfinished captures."""
+    from .protocol import RequestRoute
+    for name in ('manifest.json', 'request_protocol.json'):
+        path = Path(case) / name
+        if path.is_file():
+            return RequestRoute.from_manifest(json.loads(path.read_text()))
+    return None
+
+
 def inspect_traces(root):
     """Read content-free observations; no production state or writes."""
     from .stream import analyze, payload_from_bytes
@@ -182,7 +196,9 @@ def inspect_traces(root):
             row = {'case': case.name, 'status': 'unfinalized'}
             if (case / 'response.sse').is_file():
                 payload = payload_from_bytes((case / 'request.json').read_bytes())
-                row['metrics'] = analyze(payload, case / 'response.sse')
+                from .protocol import RequestRoute
+                row['metrics'] = analyze(payload, case / 'response.sse',
+                                         route=read_route(case) or RequestRoute())
             rows.append(row)
             continue
         record = json.loads(manifest.read_text())
@@ -190,6 +206,7 @@ def inspect_traces(root):
             continue
         rows.append({'case': case.name, 'status': record['status'],
                      'capture_status': record.get('capture_status', 'recorded'),
-                     'variant': record.get('variant'), 'metrics': record.get('metrics') or {},
+                     'variant': record.get('variant'), 'request_route': record.get('request_route', '/chat/completions'),
+                     'metrics': record.get('metrics') or {},
                      'elapsed_seconds': record['elapsed_seconds']})
     return rows
