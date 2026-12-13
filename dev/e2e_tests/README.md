@@ -237,3 +237,20 @@ serving important traffic. The printed `workload-results.zip` contains the
 structured test results, sampled telemetry, and any benchmark archive or partial
 ledger. It does not contain environment files, raw Docker logs or a catalog
 copy. Raw operational diagnostics remain on the local terminal.
+
+### Speed/context frontier
+
+After the placement smoke test has passed, use `--performance-sweep` instead
+of `--benchmark` to skip the smoke tests and run a transient Qwen speed/context
+matrix. The generated native suite checks single-card context capacities of
+32, 64, 128, 192 and 256 Ki tokens, dual-card layer splits, selected F16 cache
+variants, two asymmetric splits, and an experimental matched 64 Ki F16 tensor
+split. `--fit off` is required for that last case. Unsupported cases may fail;
+the native runner retains its partial observations. The selected standing
+workload is restored in the same cleanup path. The local suite is not copied
+into the shareable archive; resolved public options identify its variants.
+The default performance sweep has one repetition with three prefix phases,
+512 generated tokens, and six prompt lengths (cases that cannot fit a target
+skip it). Use `--repeats` or `--contexts` to refine later measurements. No
+persistent endpoint definitions are added. This measures serving performance,
+not answer quality or guaranteed desktop headroom.

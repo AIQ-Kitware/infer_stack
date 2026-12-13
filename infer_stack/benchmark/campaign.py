@@ -270,6 +270,17 @@ def public_edits(changes):
                 safe = True
             elif key.startswith('runtime.env.') and value in ('f16', 'f32', 'bf16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl', 'on', 'off', 'auto'):
                 safe = True
+        # These narrowly typed llama.cpp knobs identify experimental cases.
+        # Do not expose unrestricted environment values or command strings.
+        if key == 'runtime.env.LLAMA_ARG_SPLIT_MODE':
+            safe = isinstance(value, str) and value in ('none', 'layer', 'row', 'tensor')
+        elif key == 'runtime.env.LLAMA_ARG_TENSOR_SPLIT':
+            import re
+            safe = isinstance(value, str) and bool(re.fullmatch(r'[0-9]{1,4}(?:,[0-9]{1,4}){1,15}', value))
+        elif key == 'runtime.env.LLAMA_ARG_FIT':
+            safe = isinstance(value, str) and value in ('on', 'off')
+        elif key == 'runtime.env.LLAMA_ARG_N_GPU_LAYERS':
+            safe = isinstance(value, str) and value in ('all', 'auto')
         # Do not even publish arbitrary dotted env key names.
         if safe:
             out[key] = value

@@ -111,3 +111,40 @@ def test_model_buffer_log_projection(monkeypatch):
     monkeypatch.setattr(w.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(stdout=text))
     assert w.llama_model_buffers(instance('q', [0, 1]), {}) == [
         {'device': 'CUDA0', 'mib': 1234.50}, {'device': 'CUDA1', 'mib': 987.25}]
+
+
+def test_performance_suite_has_matched_tensor_and_layer_cases():
+    from dev.e2e_tests.qwen_performance import performance_suite
+    from infer_stack.benchmark.campaign import public_edits
+    args = SimpleNamespace(qwen=['first', 'second', 'both'], contexts='8192,57344',
+                           generation_tokens=512, repeats=1, timeout=600)
+    pins = {'first': [4], 'second': [7], 'both': [4, 7]}
+    command = ['--model-url', 'pinned', '--ctx-size', '{max_model_len}', '--fit', 'on']
+    endpoints = {name: {'model': 'same', 'runtime': {'image': 'same', 'command': command}}
+                 for name in args.qwen}
+    suite = performance_suite(args, pins, endpoints)
+    cases = suite['endpoints']
+    assert len(cases) == 22
+    for case in cases:
+        changes = case['set']
+        assert changes['placement.gpu_indices'] == pins[case['profile']]
+        assert all(public_edits(changes).get(k) == v for k, v in changes.items()
+                   if k != 'runtime.command')
+    tensor = next(c['set'] for c in cases if c['set']['runtime.env.LLAMA_ARG_SPLIT_MODE'] == 'tensor')
+    assert tensor['runtime.command'][-2:] == ['--fit', 'off']
+    assert command[-2:] == ['--fit', 'on']
+    assert tensor['runtime.env.LLAMA_ARG_CACHE_TYPE_K'] == 'f16'
+    assert tensor['runtime.env.LLAMA_ARG_CACHE_TYPE_V'] == 'f16'
+    assert any(c['profile'] == 'both' and
+               c['set']['runtime.max_model_len'] == tensor['runtime.max_model_len'] and
+               c['set']['runtime.env.LLAMA_ARG_CACHE_TYPE_K'] == 'f16' and
+               c['set']['runtime.env.LLAMA_ARG_SPLIT_MODE'] == 'layer' for c in cases)
+    assert public_edits({'runtime.env.LLAMA_ARG_TENSOR_SPLIT': 'not-a-ratio'}) == {}
+
+
+def test_tensor_command_preserves_recipe():
+    from dev.e2e_tests.qwen_performance import _tensor_command
+    assert _tensor_command(['--fit=on', '--ctx-size', '65536']) == ['--fit=off', '--ctx-size', '65536']
+    assert _tensor_command(['--ctx-size', '65536'])[-2:] == ['--fit', 'off']
+    with pytest.raises(ValueError, match='ambiguous'):
+        _tensor_command(['--fit', 'on', '--fit', 'off'])

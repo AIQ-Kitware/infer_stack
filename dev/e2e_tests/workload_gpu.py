@@ -262,13 +262,38 @@ class Harness:
         temp.replace(path)
 
     def benchmark(self):
+        suite_path = None
+        if getattr(self.args, 'performance_sweep', False):
+            import yaml
+            from .qwen_performance import performance_suite
+            # Construct/validate before releasing the standing workload.
+            catalog = Path(self.cli('catalog', 'path', capture=True).strip())
+            suite = performance_suite(self.args, self.expected, yaml.safe_load(catalog.read_text())['endpoints'])
+            suite_path = self.root / 'performance-suite.yaml'
+            suite_path.write_text(yaml.safe_dump(suite, sort_keys=False))
+            plan = json.loads(self.cli('benchmark', 'run', '--suite', suite_path, '--plan-only', capture=True))
+            require(len(plan['cases']) == len(suite['endpoints']), 'performance suite lost cases during planning')
+            for case, entry in zip(plan['cases'], suite['endpoints']):
+                require(case['profile'] == entry['profile'], 'performance plan changed profile order')
+                options = case['resolved_options']
+                for key, value in entry['set'].items():
+                    if key != 'runtime.command':
+                        require(options.get(key) == value, f'performance plan did not resolve {key}')
+                preview = case['placement_preview']
+                if preview['compatible']:
+                    require(sorted(preview['assigned_gpu_indices'] or []) == sorted(self.expected[case['profile']]),
+                            'performance plan changed requested placement')
+            self.report['performance_plan'] = plan
+            self.save()
         self.monitor.stage = 'benchmark'
         self.switch([])
         self.report['benchmark'] = 'running'
         self.save()
-        self.cli('benchmark', 'run', *self.args.qwen, '--contexts', self.args.contexts,
-                 '--generation-tokens', self.args.generation_tokens, '--repeats', self.args.repeats,
-                 '--timeout', self.args.timeout, '--request-timeout', self.args.timeout,
+        selection = (['--suite', suite_path] if suite_path is not None else [
+            *self.args.qwen, '--contexts', self.args.contexts,
+            '--generation-tokens', self.args.generation_tokens, '--repeats', self.args.repeats,
+            '--timeout', self.args.timeout, '--request-timeout', self.args.timeout])
+        self.cli('benchmark', 'run', *selection,
                  '--results', self.root / 'benchmark-observations.jsonl',
                  '--output', self.root / 'benchmark-report', '--archive', self.root / 'benchmark.zip')
         rows = [json.loads(line) for line in (self.root / 'benchmark-observations.jsonl').read_text().splitlines()]
@@ -297,18 +322,12 @@ class Harness:
             try:
                 b0, b1 = self.args.breeze
                 q0, q1, dual = self.args.qwen
-                if self.args.repeat_breeze:
-                    prev = self.step('breeze-single-first', [b0])
-                    prev = self.step('breeze-dual', [b0, b1], prev)
-                    self.step('breeze-single-second', [b1], prev)
-                # Mixed may already be running; this also checks no-op retention.
-                previous = None
-                if set(initial) == {b0, q1} and not self.args.repeat_breeze:
-                    previous = {'leases': initial, 'containers': physical_rows(self.report['initial_containers'], [b0, q1], self.expected)}
-                self.step('mixed-first', [b0, q1], previous)
-                self.step('qwen-dual', [dual])
-                if self.args.benchmark:
+                if getattr(self.args, 'performance_sweep', False):
+                    # Already validated these base profiles in the placement run.
+                    # Do not unload/reload them for redundant smoke tests.
                     self.benchmark()
+                else:
+                    self.smoke_and_benchmark(initial, b0, b1, q0, q1, dual)
                 self.report['status'] = 'passed'
             except BaseException as exc:
                 failure = exc
@@ -332,6 +351,20 @@ class Harness:
                 self.save()
         self.report['monitor'] = self.monitor.summary()
         require(self.monitor.count > 0 and self.monitor.errors == 0, 'GPU sampling incomplete')
+
+    def smoke_and_benchmark(self, initial, b0, b1, q0, q1, dual):
+        if self.args.repeat_breeze:
+            prev = self.step('breeze-single-first', [b0])
+            prev = self.step('breeze-dual', [b0, b1], prev)
+            self.step('breeze-single-second', [b1], prev)
+        # Mixed may already be running; this also checks no-op retention.
+        previous = None
+        if set(initial) == {b0, q1} and not self.args.repeat_breeze:
+            previous = {'leases': initial, 'containers': physical_rows(self.report['initial_containers'], [b0, q1], self.expected)}
+        self.step('mixed-first', [b0, q1], previous)
+        self.step('qwen-dual', [dual])
+        if self.args.benchmark:
+            self.benchmark()
 
 
 def endpoint_layout(catalog, breeze, qwen):
@@ -366,12 +399,23 @@ def main():
     parser.add_argument('--apply', action='store_true', help='Authorize unloading/replacing the selected slot')
     parser.add_argument('--repeat-breeze', action='store_true', help='Also exercise single/dual/single speech transitions')
     parser.add_argument('--benchmark', action='store_true', help='Run native Qwen comparison after smoke tests')
+    parser.add_argument('--performance-sweep', action='store_true',
+                        help='Skip smoke tests; compare transient context, cache and split variants')
     parser.add_argument('--timeout', type=float, default=1800)
     parser.add_argument('--sample-interval', type=float, default=1)
-    parser.add_argument('--contexts', default='2048,16384')
-    parser.add_argument('--generation-tokens', type=int, default=128)
-    parser.add_argument('--repeats', type=int, default=2)
+    parser.add_argument('--contexts', default=None)
+    parser.add_argument('--generation-tokens', type=int, default=None)
+    parser.add_argument('--repeats', type=int, default=None)
     args = parser.parse_args()
+    from .qwen_performance import SPEED_CONTEXTS, SPEED_GENERATION_TOKENS
+    if args.contexts is None:
+        args.contexts = SPEED_CONTEXTS if args.performance_sweep else '2048,16384'
+    if args.generation_tokens is None:
+        args.generation_tokens = SPEED_GENERATION_TOKENS if args.performance_sweep else 128
+    if args.repeats is None:
+        args.repeats = 1 if args.performance_sweep else 2
+    if args.performance_sweep and args.repeat_breeze:
+        parser.error('--performance-sweep skips smoke tests; omit --repeat-breeze')
     if not args.apply:
         parser.error('--apply required: this temporarily stops models in the selected slot')
     if min(args.timeout, args.sample_interval, args.generation_tokens, args.repeats) <= 0:
