@@ -177,7 +177,7 @@ class ChatPane(Vertical):
         if not self._chat_mounted:
             return
         app = cast('InferStackTUI', self.app)
-        models = tuple(n for n in names if app._protocol_for(n) != 'completions')
+        models = tuple(n for n in names if app._protocol_for(n) == 'chat')
         if models == self.models:
             return
         self.models = models

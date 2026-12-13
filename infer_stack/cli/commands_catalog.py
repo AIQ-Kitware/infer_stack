@@ -19,7 +19,7 @@ from typing import Any
 import kwconf as kw
 import yaml
 
-from ..leasing import Catalog, CatalogError
+from ..leasing import Catalog, CatalogError, breeze
 from ..leasing.catalog_edit import (
     SECTIONS,
     canonicalize_catalog_source,
@@ -753,7 +753,7 @@ class EndpointAddCLI(_CatalogCommon):
     yaml_file = kw.Value(
         None, type=str, help='Read endpoint YAML from a file instead.',
     )
-    engine = kw.Value(None, type=str, choices=['vllm', LLAMA_CPP, 'ollama'],
+    engine = kw.Value(None, type=str, choices=['vllm', LLAMA_CPP, 'ollama', breeze.ENGINE],
                       help='How infer-stack runs it (default: vllm).')
     external_api_base = kw.Value(
         None, type=str,
@@ -781,11 +781,10 @@ class EndpointAddCLI(_CatalogCommon):
         help='Reclaim policy when idle.',
     )
     protocol = kw.Value(
-        None, type=str, choices=['chat', 'completions'],
-        help='Which OpenAI surface this endpoint serves. Load-bearing twice: '
-             'a base model has no chat template, and the readiness probe '
-             'follows this — declaring chat for a completions-only serve '
-             'blocks `acquire` until the TTL. Default (unset): chat.',
+        None, type=str, choices=['chat', 'completions', breeze.PROTOCOL],
+        help='Which OpenAI surface this endpoint serves. The readiness probe '
+             'follows this: completions for base text models, speech for Breeze. '
+             'Default (unset): chat.',
     )
     reasoning_efforts = kw.Value(
         [], nargs='*', parser=str,

@@ -2781,3 +2781,119 @@ def test_tui_chat_stop_keeps_partial_but_does_not_replay_it():
             assert len(chat.sessions['qwen-coder'].turns) == 2
 
     _run(scenario)
+
+
+def _speech_catalog():
+    from infer_stack.leasing import breeze
+
+    raw = breeze.catalog_fragment([0, 1], '/example/weights', '/example/voices')
+    raw['models'].update(CATALOG['models'])
+    raw['endpoints'].update(CATALOG['endpoints'])
+    raw['endpoints']['breeze-gpu0']['runtime'].update({
+        'port': 18765, 'model_alias': 'example-speech', 'fast': True,
+        'bind_address': '127.0.0.2', 'gateway_timeout': 900,
+        'start_timeout': 120, 'longform_max_seconds': 30,
+    })
+    raw['endpoints']['breeze-gpu0']['placement']['min_vram_gib'] = 8
+    return raw
+
+
+@pytest.mark.parametrize('read_only,kubeai', [(False, False), (True, False), (False, True)])
+def test_tui_breeze_editor_mounts_and_preserves_typed_settings(read_only, kubeai):
+    from textual.widgets import Button, Input, Select
+    from infer_stack.leasing import Catalog
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
+
+    raw = _speech_catalog()
+    controller, _ = _ctx()
+    catalog = Catalog.from_dict(raw)
+    base = raw['endpoints']['breeze-gpu0']
+    results = []
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            screen = _AddEndpointScreen(
+                sorted(catalog.models), name='breeze-gpu0', entry=base,
+                kubeai=kubeai, read_only_reason='release first' if read_only else None)
+            app.push_screen(screen, results.append)
+            await pilot.pause()
+            assert screen.query_one('#e-engine', Select).value == 'breeze'
+            assert screen.query_one('#breeze-opts').display
+            assert not screen.query_one('#vllm-opts').display
+            assert not screen.query_one('#ollama-opts').display
+            assert screen.query_one('#e-breeze-port', Input).value == '18765'
+            assert screen.query_one('#e-breeze-voices-dir', Input).value == '/example/voices'
+            assert screen.query_one('#e-breeze-fast', Select).value == 'on'
+            assert screen.query_one('#e-breeze-gpu-pin', Input).value == '0'
+            if read_only or kubeai:
+                assert all(widget.disabled for widget in screen.query(Input))
+                assert screen.query_one('#ok', Button).disabled
+                screen.on_button_pressed(Button.Pressed(screen.query_one('#ok', Button)))
+                assert app.screen is screen
+            else:
+                screen.query_one('#e-breeze-gpu-pin', Input).value = 'auto'
+                screen.on_button_pressed(Button.Pressed(screen.query_one('#ok', Button)))
+                await pilot.pause()
+                assert len(results) == 1
+
+    _run(scenario)
+    if not (read_only or kubeai):
+        entry = InferStackTUI._endpoint_entry(results[0])
+        assert entry['runtime'] == base['runtime']
+        assert entry['protocol'] == 'speech'
+        assert entry['reclaim'] == {'policy': 'stop'}
+        assert entry['placement'] == {'min_vram_gib': 8}
+        raw['endpoints']['breeze-gpu0'] = entry
+        Catalog.from_dict(raw)
+
+
+def test_tui_breeze_new_endpoint_and_text_routing():
+    from textual.widgets import Button, Input, Select
+    from infer_stack.leasing import Catalog
+    from infer_stack.tui import InferStackTUI, _AddEndpointScreen
+
+    raw = _speech_catalog()
+    controller, _ = _ctx()
+    catalog = Catalog.from_dict(raw)
+    results = []
+
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999,
+                            proc_factory=lambda svc: None)
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            app._sync_api_models(['breeze-gpu0', 'qwen-coder'])
+            assert app._ready_endpoints == ['qwen-coder']
+            assert app.query_one('#api-model', Select).value == 'qwen-coder'
+            with pytest.raises(ValueError, match='serves speech'):
+                app._api_chat('breeze-gpu0', 'hello')
+            assert 'infer-stack test breeze-gpu0' in app._curl_for('breeze-gpu0', 'hello')
+            screen = _AddEndpointScreen(sorted(catalog.models))
+            app.push_screen(screen, results.append)
+            await pilot.pause()
+            screen.query_one('#e-engine', Select).value = 'breeze'
+            screen.query_one('#e-model', Select).value = 'breeze-tts2'
+            await pilot.pause()
+            assert screen.query_one('#breeze-opts').display
+            screen.query_one('#e-breeze-model-dir', Input).value = '/example/weights'
+            screen.query_one('#e-breeze-voices-dir', Input).value = '/example/voices'
+            screen.query_one('#e-breeze-port', Input).value = '18765'
+            screen.query_one('#e-breeze-gpu-pin', Input).value = '0,1'
+            with pytest.raises(ValueError, match='exactly one GPU'):
+                screen._breeze_fields()
+            screen.query_one('#e-breeze-gpu-pin', Input).value = 'auto'
+            screen.on_button_pressed(Button.Pressed(screen.query_one('#ok', Button)))
+            await pilot.pause()
+            assert len(results) == 1
+
+    _run(scenario)
+    entry = InferStackTUI._endpoint_entry(results[0])
+    assert entry['protocol'] == 'speech' and entry['reclaim'] == {'policy': 'stop'}
+    assert entry['runtime'] == {'model_dir': '/example/weights',
+                               'voices_dir': '/example/voices', 'port': 18765}
+    assert 'placement' not in entry
+    raw['endpoints']['speech-extra'] = entry
+    Catalog.from_dict(raw)

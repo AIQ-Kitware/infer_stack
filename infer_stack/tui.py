@@ -526,7 +526,7 @@ class _AddEndpointScreen(ModalScreen):
     #dialog Input, #dialog Select { margin: 0 0 1 0; }
     #dialog #buttons { height: auto; align-horizontal: right; margin: 1 0 0 0; }
     #dialog #buttons Button { margin: 0 0 0 2; }
-    #vllm-opts, #ollama-opts { height: auto; }
+    #vllm-opts, #ollama-opts, #breeze-opts { height: auto; }
     #endpoint-read-only { color: $warning; height: auto; margin: 0 0 1 0; }
     #endpoint-catalog-yaml { height: auto; }
     """
@@ -546,6 +546,7 @@ class _AddEndpointScreen(ModalScreen):
         self._edit_name = name
         self._read_only_reason = read_only_reason
         from .leasing.launch import VLLM, catalog_engine
+        from .leasing import breeze
 
         self._entry = dict(entry or {})
         engine = self._entry.get('engine', VLLM)
@@ -553,6 +554,8 @@ class _AddEndpointScreen(ModalScreen):
         if actual != engine:
             self._entry['engine'] = actual
         self._kubeai = kubeai
+        if kubeai and actual == breeze.ENGINE and not self._read_only_reason:
+            self._read_only_reason = 'Breeze requires the Compose backend; switch backends to edit or serve it.'
         self._gpus = sorted(
             (inventory or {}).get('gpus', []),
             key=lambda g: int(g.get('index', 0)),
@@ -587,6 +590,7 @@ class _AddEndpointScreen(ModalScreen):
         import shlex
 
         from .leasing.launch import LLAMA_CPP, env_string, translate_legacy
+        from .leasing import breeze
 
         editing = self._edit_name is not None
         rt = translate_legacy(self._entry.get('runtime') or {})
@@ -641,6 +645,13 @@ class _AddEndpointScreen(ModalScreen):
                     engines.extend([('llama.cpp', LLAMA_CPP), ('Ollama', 'ollama')])
                 elif cur_engine == LLAMA_CPP:
                     engines.append(('llama.cpp (Compose only)', LLAMA_CPP))
+                # A speech endpoint has a different protocol, asset schema and
+                # reclaim policy. Create a new endpoint rather than converting
+                # an existing text endpoint (or vice versa) in this form.
+                if cur_engine == breeze.ENGINE:
+                    engines = [('Breeze TTS 2' + (' (Compose only)' if self._kubeai else ''), breeze.ENGINE)]
+                elif not editing and not self._kubeai:
+                    engines.append(('Breeze TTS 2', breeze.ENGINE))
                 yield Select(engines, value=cur_engine, allow_blank=False, id='e-engine')
                 with Vertical(id='vllm-opts'):
                     yield Label('tensor-parallel size  (GPUs per replica)')
@@ -717,7 +728,35 @@ class _AddEndpointScreen(ModalScreen):
                     yield Label('extra runtime  (KEY=VALUE, space-separated)')
                     yield Input(value=self._kv_str(rt),
                                 placeholder='num_ctx=8192 keep_alive=5m', id='e-orun')
-                yield Label('reclaim policy  (when idle)')
+                with Vertical(id='breeze-opts'):
+                    yield Static('Speech API (not a LiteLLM chat route). One replica uses one GPU. '
+                                 'The lease stops the worker on release; voice and model directories are mounted read-only.',
+                                 classes='hint')
+                    for key, label in (
+                        ('model_dir', 'Model directory (absolute path)'),
+                        ('voices_dir', 'Voice reference directory (absolute path)'),
+                        ('bind_address', 'Speech bind address (loopback only)'),
+                        ('port', 'Speech gateway port'),
+                        ('model_alias', 'Speech API model alias'),
+                        ('gateway_timeout', 'Gateway timeout (seconds)'),
+                        ('start_timeout', 'Startup timeout (seconds)'),
+                        ('longform_max_seconds', 'Long-form segment limit (seconds)'),
+                    ):
+                        yield Label(label)
+                        yield Input(value=self._rt(key) if cur_engine == breeze.ENGINE else '',
+                                    placeholder=str(breeze.DEFAULTS.get(key, '')),
+                                    id=f'e-breeze-{key.replace("_", "-")}')
+                    yield Label('Fast synthesis')
+                    fast = rt.get('fast') if cur_engine == breeze.ENGINE else None
+                    yield Select([('default', ''), ('on', 'on'), ('off', 'off')],
+                                 value='' if fast is None else ('on' if fast else 'off'),
+                                 allow_blank=False, id='e-breeze-fast')
+                    yield Label('GPU placement (auto or one physical index)')
+                    yield Static(self._gpu_hint(), classes='hint')
+                    yield Input(value=self._gpu_pin_value() if cur_engine == breeze.ENGINE else 'auto',
+                                placeholder='auto or 1', id='e-breeze-gpu-pin')
+                    yield Label('Reclaim policy: stop')
+                yield Label('reclaim policy  (when idle)', id='e-reclaim-label')
                 yield Select(
                     [('default', ''), ('keep-warm', 'keep-warm'), ('stop', 'stop'),
                      ('scale-to-zero', 'scale-to-zero')],
@@ -754,12 +793,16 @@ class _AddEndpointScreen(ModalScreen):
 
     def _show_engine(self, engine: str) -> None:
         from .leasing.launch import OPENAI_SERVER_ENGINES
+        from .leasing import breeze
 
         try:
             self.query_one('#vllm-opts').display = engine in OPENAI_SERVER_ENGINES
             self.query_one('#e-extra-label').display = engine == 'vllm'
             self.query_one('#e-extra').display = engine == 'vllm'
             self.query_one('#ollama-opts').display = engine == 'ollama'
+            self.query_one('#breeze-opts').display = engine == breeze.ENGINE
+            self.query_one('#e-reclaim-label').display = engine != breeze.ENGINE
+            self.query_one('#e-reclaim').display = engine != breeze.ENGINE
         except Exception:  # noqa: BLE001
             pass
 
@@ -798,6 +841,41 @@ class _AddEndpointScreen(ModalScreen):
             * max(1, pipeline)
         )
 
+    def _breeze_fields(self) -> dict[str, Any]:
+        from .leasing import breeze
+
+        if self._kubeai:
+            raise ValueError('Breeze requires the Compose backend')
+        runtime = {}
+        for key in ('model_dir', 'voices_dir'):
+            value = self._v(f'e-breeze-{key.replace("_", "-")}').strip()
+            if not Path(value).is_absolute() or '$' in value or '\n' in value:
+                raise ValueError(f'{key} must be an absolute local directory without interpolation')
+            runtime[key] = value
+        for key in ('bind_address', 'model_alias', 'port', 'gateway_timeout',
+                    'start_timeout', 'longform_max_seconds'):
+            value = self._v(f'e-breeze-{key.replace("_", "-")}').strip()
+            if value:
+                runtime[key] = int(value) if type(breeze.DEFAULTS[key]) is int else value
+        fast = self.query_one('#e-breeze-fast', Select).value
+        if fast in ('on', 'off'):
+            runtime['fast'] = fast == 'on'
+        problems = breeze.settings_errors(runtime)
+        if problems:
+            raise ValueError('; '.join(problems))
+        placement = dict(self._entry.get('placement') or {})
+        indices = self._parse_gpu_indices(self._v('e-breeze-gpu-pin'))
+        if indices is None:
+            placement.pop('gpu_indices', None)
+        else:
+            if len(indices) != 1:
+                raise ValueError('Breeze requires exactly one GPU index per endpoint')
+            detected = {int(g['index']) for g in self._gpus}
+            if detected and indices[0] not in detected and indices != placement.get('gpu_indices'):
+                raise ValueError(f'GPU(s) not detected on this host: {indices}')
+            placement['gpu_indices'] = indices
+        return {'breeze_runtime': runtime, 'placement': placement, 'reclaim': 'stop'}
+
     def _error(self, message: str) -> None:
         # The first label is the title; using a notification keeps validation
         # text visible without repurposing an unrelated field label.
@@ -833,9 +911,12 @@ class _AddEndpointScreen(ModalScreen):
             'base_entry': dict(self._entry),
         }
         from .leasing.launch import OPENAI_SERVER_ENGINES
+        from .leasing import breeze
 
         try:
-            if engine in OPENAI_SERVER_ENGINES:
+            if engine == breeze.ENGINE:
+                result.update(self._breeze_fields())
+            elif engine in OPENAI_SERVER_ENGINES:
                 tensor_parallel = self._num(self._v('e-tp'), int)
                 data_parallel = self._num(self._v('e-dp'), int)
                 placement = (
@@ -1441,9 +1522,9 @@ class InferStackTUI(App):
     def _compose_api(self) -> ComposeResult:
         with Vertical(id='api'):
             yield Static(
-                'Talk to the LiteLLM gateway. Only models that are up and ready '
-                'are listed. Ctrl+click a URL to open it; buttons copy to your '
-                'clipboard.', classes='desc',
+                'Talk to the LiteLLM gateway. Only ready text endpoints are listed. '
+                'For speech, use infer-stack test ENDPOINT. Ctrl+click a URL to open '
+                'it; buttons copy to your clipboard.', classes='desc',
             )
             yield Static('', id='api-urls', markup=False)
             if self._is_kube:
@@ -1924,7 +2005,8 @@ class InferStackTUI(App):
             return '-'
 
     def _sync_api_models(self, names: list[str]) -> None:
-        """Select running Compose / replica-ready KubeAI endpoints; label proof."""
+        """Select running text endpoints for the LiteLLM-only API and Chat tabs."""
+        names = [n for n in names if self._protocol_for(n) in ('chat', 'completions')]
         self._api_models_wanted = names
         self._ready_endpoints = names
         try:
@@ -3489,6 +3571,9 @@ class InferStackTUI(App):
         self._open_endpoint(name)
 
     def _open_endpoint(self, name: str) -> None:
+        if self._protocol_for(name) == 'speech':
+            self._refuse(f'{name} serves speech, not Open WebUI chat; use `infer-stack test {name}`')
+            return
         url = self._ui_url(name)
         if not url:
             self._refuse('no Open WebUI URL (compose backend only)')
@@ -3616,6 +3701,7 @@ class InferStackTUI(App):
         import shlex
 
         from .leasing.launch import OPENAI_SERVER_ENGINES, translate_legacy
+        from .leasing import breeze
 
         base = dict(result.get('base_entry') or {})
         if base.get('runtime'):
@@ -3629,7 +3715,19 @@ class InferStackTUI(App):
         runtime: dict[str, Any] = (
             dict(base.get('runtime') or {}) if old_engine == engine else {}
         )
-        if engine in OPENAI_SERVER_ENGINES:
+        if engine == breeze.ENGINE:
+            entry['protocol'] = breeze.PROTOCOL
+            entry.pop('host', None)
+            # Never fall through to the Ollama KEY=VALUE parser. The speech
+            # form owns typed runtime fields, including the imported paths.
+            if 'breeze_runtime' in result:
+                runtime = dict(result['breeze_runtime'])
+            placement = dict(result.get('placement', base.get('placement') or {}))
+            if placement:
+                entry['placement'] = placement
+            else:
+                entry.pop('placement', None)
+        elif engine in OPENAI_SERVER_ENGINES:
             entry.pop('host', None)
             keymap = {
                 'tensor_parallel': 'tensor_parallel_size',
@@ -3682,7 +3780,9 @@ class InferStackTUI(App):
             entry['runtime'] = runtime
         else:
             entry.pop('runtime', None)
-        if result.get('reclaim'):
+        if engine == breeze.ENGINE:
+            entry['reclaim'] = {'policy': 'stop'}
+        elif result.get('reclaim'):
             entry['reclaim'] = {'policy': result['reclaim']}
         else:
             entry.pop('reclaim', None)
@@ -3958,7 +4058,7 @@ class InferStackTUI(App):
         return requests
 
     def _protocol_for(self, model: str) -> str:
-        """OpenAI surface an endpoint is served on: 'chat' or 'completions'.
+        """OpenAI surface an endpoint is served on: chat, completions or speech.
 
         A completions-only model never answers a chat probe, so the API tab must
         hit the surface it is actually served on. Prefer the live deployment's
@@ -4004,6 +4104,8 @@ class InferStackTUI(App):
             raise
 
     def _api_chat(self, model: str, prompt: str) -> str:
+        if self._protocol_for(model) == 'speech':
+            raise ValueError(f'{model} serves speech; use infer-stack test {model}')
         base, key = self._litellm()
         if not base:
             raise RuntimeError('no LiteLLM gateway (needs the compose backend)')
@@ -4035,6 +4137,8 @@ class InferStackTUI(App):
         """
         import json as _json
 
+        if self._protocol_for(model) == 'speech':
+            return f'# speech endpoint: {cli.command("test", model)}'
         base, key = self._litellm()
         if not base:
             return '# acquire a model first — no LiteLLM gateway yet'

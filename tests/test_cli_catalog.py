@@ -704,3 +704,20 @@ def test_endpoint_edit_repeated_set_is_not_lossy(tmp_path):
     runtime = Catalog.load(cat_path(tmp_path)).endpoints['chat'].runtime
     assert runtime['max_model_len'] == 8192
     assert runtime['env'] == {'TEST_A': 'a', 'TEST_B': 'b'}
+
+
+def test_endpoint_add_breeze_flags_match_tui_logged_command(tmp_path):
+    import shlex
+    from infer_stack import cli_equivalent
+    from infer_stack.leasing import breeze
+
+    raw = breeze.catalog_fragment([0, 1], '/example/weights', '/example/voices')
+    entry = raw['endpoints']['breeze-gpu0']
+    entry['runtime']['port'] = 18765
+    entry['reclaim'] = {'policy': 'stop'}
+    path = tmp_path / 'catalog.yaml'
+    path.write_text(yaml.safe_dump({'models': raw['models']}))
+    command = cli_equivalent.endpoint_add('speech', entry)
+    argv = shlex.split(command)[4:]
+    EndpointAddCLI.main(argv=[*argv, *_opts(tmp_path)])
+    assert yaml.safe_load(path.read_text())['endpoints']['speech'] == entry
