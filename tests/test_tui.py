@@ -2897,3 +2897,31 @@ def test_tui_breeze_new_endpoint_and_text_routing():
     assert 'placement' not in entry
     raw['endpoints']['speech-extra'] = entry
     Catalog.from_dict(raw)
+
+
+def test_workload_picker_selects_bundle_and_clear():
+    from textual.widgets import Select
+    from infer_stack.leasing import Catalog
+    from infer_stack.tui import InferStackTUI, _WorkloadScreen
+
+    controller, _ = _ctx()
+    catalog = Catalog.from_dict({**CATALOG, 'bundles': {'both': ['qwen-coder', 'qwen-fast']}})
+    async def scenario():
+        app = InferStackTUI(controller, catalog, interval=999, proc_factory=lambda svc: None)
+        results = []
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.push_screen(_WorkloadScreen(catalog), results.append)
+            await pilot.pause()
+            select = app.screen.query_one('#workload-target', Select)
+            assert select.value == 'both'
+            await pilot.click('#preview')
+            await pilot.pause()
+            assert results == ['both']
+            app.push_screen(_WorkloadScreen(catalog), results.append)
+            await pilot.pause()
+            app.screen.query_one('#workload-target', Select).value = ''
+            await pilot.click('#preview')
+            await pilot.pause()
+            assert results == ['both', '']
+    _run(scenario)

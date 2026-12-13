@@ -1,7 +1,6 @@
 """Switch a named standing workload without disturbing other lease owners."""
 from __future__ import annotations
 
-import contextlib
 import json
 import sys
 from dataclasses import asdict
@@ -11,27 +10,11 @@ import kwconf as kw
 from .commands_leasing import _ApprovalMixin, _open_controller, _requests_catalog, _resolve
 from ..leasing import ComposeBackend, LeaseState
 from ..leasing import breeze
-from ..leasing.workload import owner_for, snapshot, switch_workload, preflight_workload
+from ..leasing.workload import owner_for, snapshot, switch_workload, preflight_workload, switch_lock
 
 
 class _WorkloadCommon(_ApprovalMixin):
     slot = kw.Value('default', type=str, help='Standing workload slot (lease owner namespace).')
-
-
-@contextlib.contextmanager
-def _switch_lock(controller):
-    # Separate from the controller publication lock: normal lease operations
-    # can run while a newly acquired engine loads. Local SQLite only.
-    import fcntl
-    path = controller._lock_beside_ledger('workload-switch.lock')
-    if path is None:
-        raise ValueError('workload switching requires a local persistent SQLite ledger')
-    handle = controller._open_flock(path)
-    if handle is None:
-        raise ValueError('cannot open workload switch lock')
-    with handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
 
 
 def _active(controller, owner):
@@ -46,7 +29,7 @@ def _change(config, names):
         raise SystemExit('workload switching currently requires the local Compose backend')
     try:
         owner = owner_for(config.slot)
-        with _switch_lock(controller):
+        with switch_lock(controller):
             requests = _resolve(_requests_catalog(controller, config), names) if names else []
             for req in requests:
                 if req.engine == breeze.ENGINE:

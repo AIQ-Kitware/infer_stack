@@ -721,3 +721,58 @@ def test_endpoint_add_breeze_flags_match_tui_logged_command(tmp_path):
     argv = shlex.split(command)[4:]
     EndpointAddCLI.main(argv=[*argv, *_opts(tmp_path)])
     assert yaml.safe_load(path.read_text())['endpoints']['speech'] == entry
+
+
+def test_endpoint_clone_keeps_imported_breeze_settings(tmp_path):
+    from infer_stack.cli import ManageCLI
+    from infer_stack.leasing import breeze
+    from infer_stack.leasing.catalog_edit import write_catalog_source
+    from copy import deepcopy
+
+    data = breeze.catalog_fragment([0, 1], '/weights/breeze', '/voice-references', fast=True)
+    source = data['endpoints'].pop('breeze-gpu0')
+    source.pop('placement')
+    source['runtime'].update(port=18765, model_alias='local-speech', gateway_timeout=1800)
+    data['endpoints'] = {'breeze-tts2': source}
+    data['bundles'] = {}
+    write_catalog_source(cat_path(tmp_path), data)
+    before = (tmp_path / 'catalog.yaml').read_text()
+    for gpu in (0, 1):
+        args = ['catalog', 'endpoint', 'clone', 'breeze-tts2', f'breeze-gpu{gpu}',
+                '--gpu', str(gpu), *_opts(tmp_path)]
+        ManageCLI.main(argv=[*args, '--dry-run'])
+        if gpu == 0:
+            assert (tmp_path / 'catalog.yaml').read_text() == before
+        ManageCLI.main(argv=args)
+        ManageCLI.main(argv=args)  # rerunnable without overwrite
+    result = yaml.safe_load((tmp_path / 'catalog.yaml').read_text())
+    assert result['endpoints']['breeze-tts2'] == source
+    for gpu in (0, 1):
+        expected = deepcopy(source)
+        expected['placement'] = {'gpu_indices': [gpu]}
+        assert result['endpoints'][f'breeze-gpu{gpu}'] == expected
+    with pytest.raises(SystemExit, match='already exists and differs'):
+        ManageCLI.main(argv=['catalog', 'endpoint', 'clone', 'breeze-tts2',
+                             'breeze-gpu0', '--gpu', '1', *_opts(tmp_path)])
+
+
+def test_endpoint_clone_llama_layer_split(tmp_path):
+    from infer_stack.cli import ManageCLI
+    from infer_stack.leasing.catalog_edit import write_catalog_source
+    source = {'engine': 'llama.cpp', 'model': 'q',
+              'runtime': {'image': 'test/llama:tag', 'command': ['--fit', 'on'],
+                          'env': {'LLAMA_ARG_CACHE_TYPE_K': 'q8_0'},
+                          'mounts': {'/models': 'q/cache'}}}
+    write_catalog_source(cat_path(tmp_path), {'models': {'q': {'source': 'hf://org/Q'}},
+                                               'endpoints': {'qwen': source}})
+    ManageCLI.main(argv=['catalog', 'endpoint', 'clone', 'qwen', 'qwen-dual',
+                         '--gpu', '0', '1', '--set', 'runtime.pipeline_parallel_size=2',
+                         'runtime.env.LLAMA_ARG_SPLIT_MODE=layer', *_opts(tmp_path)])
+    data = yaml.safe_load((tmp_path / 'catalog.yaml').read_text())
+    assert data['endpoints']['qwen'] == source
+    ep = Catalog.from_dict(data).endpoints['qwen-dual']
+    assert ep.placement['gpu_indices'] == [0, 1]
+    assert ep.runtime['pipeline_parallel_size'] == 2
+    assert ep.runtime['env'] == {'LLAMA_ARG_CACHE_TYPE_K': 'q8_0', 'LLAMA_ARG_SPLIT_MODE': 'layer'}
+    assert ep.runtime['command'] == source['runtime']['command']
+    assert ep.runtime['mounts'] == source['runtime']['mounts']

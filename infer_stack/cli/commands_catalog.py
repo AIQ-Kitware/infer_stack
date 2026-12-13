@@ -1128,6 +1128,42 @@ class EndpointEditCLI(_CatalogCommon):
         return 0
 
 
+class EndpointCloneCLI(_CatalogCommon):
+    """Copy an existing endpoint as a new alias, with optional placement/field edits.
+
+    The source is never changed, even if it has a live lease. An existing
+    destination must be identical; no force-overwrite path is provided.
+    """
+    __command__ = 'clone'
+    __repeatable_list_options__ = ('fields',)
+    source = kw.Value(None, position=1, type=str, required=True, help='Source endpoint alias.')
+    name = kw.Value(None, position=2, type=str, required=True, help='New endpoint alias.')
+    gpu = kw.Value([], nargs='*', type=int, help='Pin the new endpoint to these physical GPU indices.')
+    fields = kw.Value([], nargs='+', type=str, alias=['set'], help='Dotted KEY=VALUE overrides (YAML values).')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing.catalog_edit import clone_endpoint
+
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        data = load_catalog_source(path)
+        changes = _parse_kv(config.fields)
+        if config.gpu:
+            if 'placement.gpu_indices' in changes or 'placement' in changes:
+                raise SystemExit('endpoint clone: choose --gpu or a placement override')
+            changes['placement.gpu_indices'] = list(config.gpu)
+        try:
+            updated, added = clone_endpoint(data, config.source, config.name, changes)
+            _save_catalog(path, updated, dry_run=config.dry_run)
+        except (ValueError, TypeError) as ex:
+            raise SystemExit(f'endpoint clone: {ex}') from ex
+        if not config.dry_run:
+            print(f"cloned '{config.source}' as '{config.name}'" if added else
+                  f"endpoint '{config.name}' already up to date")
+        return 0
+
+
 class EndpointListCLI(_PathOverridesMixin):
     """List endpoint names."""
     __command__ = 'list'
@@ -1190,6 +1226,7 @@ class CatalogEndpointCLI(kw.ModalCLI):
     """Manage catalog endpoints."""
     __command__ = 'endpoint'
     add = EndpointAddCLI
+    clone = EndpointCloneCLI
     edit = EndpointEditCLI
     list = EndpointListCLI
     show = EndpointShowCLI

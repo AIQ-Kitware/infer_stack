@@ -93,6 +93,33 @@ Without `--qwen`, registration creates `tts-dual` and `tts-single` only.
 The bundle generator uses portable defaults; set the same runtime connection
 settings on every Breeze replica if you need a different speech URL or alias.
 
+## Derive pinned profiles from an imported endpoint
+
+Use the existing imported Breeze configuration as the source, rather than
+recreating it from the portable defaults. These commands only edit the catalog:
+
+```sh
+infer-stack catalog endpoint clone breeze-tts2 breeze-gpu0 --gpu 0
+infer-stack catalog endpoint clone breeze-tts2 breeze-gpu1 --gpu 1
+infer-stack catalog bundle add breeze-dual breeze-gpu0 breeze-gpu1
+```
+
+The source endpoint and existing leases are unchanged. Release any independent
+Breeze lease that would conflict with the new pinned aliases before activating
+them. Other owners' Qwen leases stay protected. To select a named endpoint or
+bundle in the default standing slot, open the TUI's **Workloads** dialog,
+preview its keep/release/acquire plan, then confirm. **Clear standing workload**
+releases only that slot. The ordinary **Acquire** button continues to create an
+independent lease instead of changing the standing slot.
+
+For a llama.cpp profile using its custom command and automatic layer fitting,
+clone the endpoint and declare `runtime.pipeline_parallel_size: 2` together
+with `placement.gpu_indices: [0, 1]`. This reserves both cards for the custom
+launcher, without injecting vLLM parallelism flags. Preserve the pinned command,
+cache, and context configuration; check the actual launcher supports layer
+splitting and that both GPUs are eligible. Benchmark against one GPU before
+assuming a speedup. This is not a tested dual-GPU serving recipe.
+
 ## Daily use
 
 ```sh
@@ -152,6 +179,7 @@ are GPU/lease handles, not an API model selector or isolated per-caller queue.
   prerequisite. Generalize speech/model service capabilities rather than copy
   the gateway for every modality. Consider live membership reload and graceful
   job drain; do not assume seamless switching until tested.
-- Add TUI workload selection and modality-aware endpoint presentation, remote
-  access/auth, cluster support, and speech benchmarking separately. Keep Local
+- Validate TUI workload switching on a live Compose deployment. Further
+  modality-aware presentation, remote access/auth, cluster support, and speech
+  benchmarking remain separate. Keep Local
   AI's other engines untouched until each is deliberately migrated.

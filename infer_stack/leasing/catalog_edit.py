@@ -119,6 +119,34 @@ def merge_catalog_fragment(existing: dict[str, Any], fragment: dict[str, Any]
     validate_catalog_source(updated)
     return updated, added
 
+def clone_endpoint(data: dict[str, Any], source: str, name: str,
+                   changes: dict[str, Any] | None = None
+                   ) -> tuple[dict[str, Any], list[str]]:
+    """Copy raw endpoint configuration, then apply explicit dotted overrides.
+
+    Preserve unknown-to-the-editor runtime fields and all shared model/cache
+    references. Never mutate the source, and never redefine another alias.
+    """
+    if source not in data.get('endpoints', {}):
+        raise ValueError(f"source endpoint '{source}' does not exist")
+    if not name or name == source:
+        raise ValueError('choose a distinct, nonempty destination alias')
+    if name in data.get('bundles', {}):
+        raise ValueError(f"destination '{name}' is already a bundle")
+    entry = copy.deepcopy(data['endpoints'][source])
+    for key, value in (changes or {}).items():
+        parts = key.split('.')
+        if not all(parts):
+            raise ValueError(f'invalid field path {key!r}')
+        target = entry
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+            if not isinstance(target, dict):
+                raise ValueError(f'{key!r} crosses a field that is not a mapping')
+        target[parts[-1]] = copy.deepcopy(value)
+    return merge_catalog_fragment(data, {'endpoints': {name: entry}})
+
+
 def next_indexed_name(existing: Any, base: str) -> str:
     """First free ``{base}-{N}`` (N starts at 1)."""
     n = 1

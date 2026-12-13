@@ -5,6 +5,7 @@ normal controller operations, not an atomic transaction or a global teardown.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import re
 
@@ -15,6 +16,22 @@ def owner_for(slot: str) -> str:
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', slot):
         raise ValueError('slot must be a nonempty alphanumeric name (also ._- allowed)')
     return f'infer-stack:workload:{slot}'
+
+
+@contextmanager
+def switch_lock(controller):
+    """Serialize local standing switches, not independent lease operations."""
+    import fcntl
+
+    path = controller._lock_beside_ledger('workload-switch.lock')
+    if path is None:
+        raise ValueError('workload switching requires a local persistent SQLite ledger')
+    handle = controller._open_flock(path)
+    if handle is None:
+        raise ValueError('cannot open workload switch lock')
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 @dataclass

@@ -129,6 +129,8 @@ ACTIVITY_VERBS = {
     '_prepare_node_action': 'inspecting node',
     '_do_node_action': 'updating node',
     '_save_endpoint': 'saving endpoint',
+    '_prepare_workload': 'planning workload',
+    '_apply_workload': 'switching workload',
     '_do_suggest': 'inspecting GPUs for a suggestion',
     '_prepare_profile_browser': 'discovering known profiles',
     '_import_profile': 'importing known profile',
@@ -1034,6 +1036,47 @@ class _ConfirmScreen(ModalScreen):
         self.dismiss(event.button.id == 'ok')
 
 
+class _WorkloadScreen(ModalScreen):
+    """Choose a desired set for the same default slot as the CLI."""
+    CSS = """
+    _WorkloadScreen { align: center middle; }
+    #workload-dialog { width: 76; max-width: 95%; height: auto; padding: 1 2;
+                       border: round $accent; background: $surface; }
+    #workload-dialog Horizontal { height: auto; align-horizontal: right; }
+    #workload-dialog Button { margin: 0 0 0 1; }
+    """
+
+    def __init__(self, catalog):
+        super().__init__()
+        self._choices = [(f'{name}: {", ".join(catalog.bundles[name])}', name)
+                         for name in sorted(catalog.bundles)
+                         if catalog.bundles[name] and all(
+                             catalog.endpoints[m].external is None for m in catalog.bundles[name])]
+        self._choices.extend((name, name) for name in sorted(catalog.endpoints)
+                             if catalog.endpoints[name].external is None
+                             and name not in catalog.bundles)
+        self._choices.append(('Clear standing workload', ''))
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id='workload-dialog'):
+            yield Label('Standing workload: default')
+            yield Static('Only leases in this workload slot may be released. '
+                         'Independent leases remain protected.')
+            yield Select(self._choices, value=self._choices[0][1], allow_blank=False,
+                         id='workload-target')
+            with Horizontal():
+                yield Button('Cancel', id='cancel')
+                yield Button('Preview', variant='primary', id='preview')
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == 'cancel':
+            self.dismiss(None)
+        elif event.button.id == 'preview':
+            value = self.query_one('#workload-target', Select).value
+            if not _select_is_blank(value):
+                self.dismiss(str(value))
+
+
 class _Section(Widget):
     """A tab's content, built from ``compose_fn`` when it mounts.
 
@@ -1089,13 +1132,13 @@ class InferStackTUI(App):
     #catalog-help { height: auto; color: $text-muted; padding: 0 1; }
 
     #endpoint-actions, #lease-actions, #deployment-actions, #model-actions,
-    #suggest-actions {
+    #suggest-actions, #workload-actions {
         height: auto; margin: 0 0 1 0;
     }
     /* width: 1fr + min-width: 0 so several buttons share a narrow sidebar row
        instead of overflowing it (Button's default min-width is 16). */
     #endpoint-actions Button, #model-actions Button,
-    #suggest-actions Button { width: 1fr; min-width: 0; }
+    #suggest-actions Button, #workload-actions Button { width: 1fr; min-width: 0; }
     #lease-actions Button, #deployment-actions Button {
         margin: 0 1 0 0; min-width: 8;
     }
@@ -1108,7 +1151,8 @@ class InferStackTUI(App):
        render. nowrap skips that fold path entirely. (We can't just set
        line-pad: 0 -- Textual's integer CSS parser rejects 0.) */
     #endpoint-actions Button, #lease-actions Button, #deployment-actions Button,
-    #model-actions Button, #api-controls Button, #suggest-actions Button {
+    #model-actions Button, #api-controls Button, #suggest-actions Button,
+    #workload-actions Button {
         height: 1; border: none; padding: 0 1; text-wrap: nowrap;
     }
     #api { padding: 1 2; }
@@ -1422,6 +1466,8 @@ class InferStackTUI(App):
         with Horizontal(id='suggest-actions'):
             yield Button('Suggest', id='btn-suggest')
             yield Button('Browse models', id='btn-browse-profiles')
+        with Horizontal(id='workload-actions'):
+            yield Button('Workloads', id='btn-workloads')
 
     def _compose_models(self) -> ComposeResult:
         yield Static('Models: servable weights', classes='desc')
@@ -3218,6 +3264,7 @@ class InferStackTUI(App):
             'btn-evict-all': self.action_evict_all,
             'btn-suggest': self.action_suggest,
             'btn-browse-profiles': self.action_browse_profiles,
+            'btn-workloads': self.action_workloads,
             'btn-add-model': self.action_add_model,
             'btn-add-endpoint': self.action_add_endpoint,
             'btn-edit-endpoint': self.action_edit_endpoint,
@@ -3899,6 +3946,70 @@ class InferStackTUI(App):
         data = load_catalog_source(catalog_path)
         data[section][name] = entry
         write_catalog_source(catalog_path, data)  # validates; raises on a bad write
+
+    def action_workloads(self) -> None:
+        from .leasing import ComposeBackend
+        if not isinstance(self.controller.backend, ComposeBackend):
+            self._refuse('standing workload switches require the local Compose backend')
+            return
+        self._reload_catalog_if_changed()
+        self.push_screen(_WorkloadScreen(self.catalog), self._on_workload_target)
+
+    def _on_workload_target(self, name: str | None) -> None:
+        if name is not None:
+            self._status(f'planning workload {name or "(clear)"}…')
+            self._prepare_workload(name)
+
+    def _workload_requests(self, name: str):
+        from .leasing import Catalog, breeze
+        catalog = Catalog.load(self.catalog_path) if self.catalog_path else self.catalog
+        requests = catalog.resolve_requests([name]) if name else []
+        if name and not requests:
+            raise ValueError(f'{name} has no managed endpoints; use Clear to release the slot')
+        for request in requests:
+            if request.engine == breeze.ENGINE:
+                breeze.check_assets(request)
+        return requests
+
+    @work(thread=True, exclusive=True, group='mutate')
+    def _prepare_workload(self, name: str) -> None:
+        from .leasing.workload import owner_for, snapshot, preflight_workload, switch_lock
+        try:
+            owner = owner_for('default')
+            with switch_lock(self.controller):
+                requests = self._workload_requests(name)
+                plan = snapshot(self.controller, owner, requests)
+                preflight_workload(self.controller, owner, requests, plan)
+            self.call_from_thread(self._confirm_workload, name, requests, plan)
+        except Exception as ex:
+            self.call_from_thread(self._refuse, f'workload preview failed: {_why(ex)}')
+
+    def _confirm_workload(self, name, requests, plan) -> None:
+        released = ', '.join(f'{ep} ({", ".join(ids)})' for ep, ids in plan.release.items())
+        message = (f'Switch default workload to {name or "(empty)"}?\n'
+                   f'Keep: {", ".join(plan.keep) or "none"}\n'
+                   f'Release: {released or "none"}\n'
+                   f'Acquire: {", ".join(plan.acquire) or "none"}\n'
+                   'Independent leases stay protected. A failed switch may be partial.')
+        self.push_screen(_ConfirmScreen(escape_markup(message), confirm_label='Switch'),
+                         lambda ok: self._apply_workload(name, requests, plan) if ok else None)
+
+    @work(thread=True, exclusive=True, group='mutate')
+    def _apply_workload(self, name, requests, plan) -> None:
+        from .leasing.workload import owner_for, snapshot, preflight_workload, switch_lock, switch_workload
+        try:
+            owner = owner_for('default')
+            with switch_lock(self.controller):
+                current = self._workload_requests(name)
+                if current != requests or snapshot(self.controller, owner, current) != plan:
+                    raise ValueError('catalog or workload changed after preview; preview again')
+                preflight_workload(self.controller, owner, current, plan)
+                result = switch_workload(self.controller, owner, current, plan)
+            cmd = ('switch', name) if name else ('clear',)
+            self.call_from_thread(self._cli, cli.command('workload', *cmd, '--yes'))
+            self._after_mutation('workload default: ' + (', '.join(result.keep) or '(empty)'))
+        except Exception as ex:
+            self._after_mutation(f'workload switch failed: {_why(ex)}; inspect leases and retry')
 
     def action_browse_profiles(self) -> None:
         if not self.catalog_path:
