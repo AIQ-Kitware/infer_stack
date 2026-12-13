@@ -90,6 +90,7 @@ from typing import Any
 
 import yaml
 
+from . import breeze
 from .launch import (
     OPENAI_SERVER_ENGINES, VLLM, catalog_engine, effective_max_model_len,
     launch_identity, translate_legacy,
@@ -239,10 +240,10 @@ def _parse_reclaim(value: Any) -> str:
 def _parse_protocol(value: Any) -> str:
     if value is None:
         return 'chat'
-    if value in ('chat', 'completions'):
+    if value in ('chat', 'completions', 'speech'):
         return value
     raise CatalogError(
-        f"invalid protocol {value!r} (use 'chat' or 'completions')"
+        f"invalid protocol {value!r} (use 'chat', 'completions' or 'speech')"
     )
 
 
@@ -257,7 +258,7 @@ def _placement_errors(ep: EndpointSpec) -> list[str]:
     if not ep.placement:
         return []
     errors: list[str] = []
-    if ep.engine not in OPENAI_SERVER_ENGINES:
+    if ep.engine not in (*OPENAI_SERVER_ENGINES, breeze.ENGINE):
         errors.append(
             f"endpoint '{ep.name}': 'placement' is only supported on vllm or llama.cpp "
             f"endpoints (engine is '{ep.engine}'); Ollama daemons pin via "
@@ -504,10 +505,12 @@ class Catalog:
                     f"endpoint {ep.name!r} sets both 'served_name' and legacy "
                     f"'public_name' differently; keep only 'served_name'"
                 )
+            if ep.protocol == breeze.PROTOCOL and ep.engine != breeze.ENGINE:
+                errors.append(f"endpoint '{ep.name}': speech currently requires engine: breeze")
             if 'external' in ep.raw:
                 errors.extend(external_errors(ep.name, ep.raw, ep.raw.get('external')))
                 continue
-            if ep.engine in OPENAI_SERVER_ENGINES:
+            if ep.engine in (*OPENAI_SERVER_ENGINES, breeze.ENGINE):
                 if not ep.model:
                     errors.append(
                         f"endpoint '{ep.name}' ({ep.engine}) needs a 'model'"
@@ -573,7 +576,10 @@ class Catalog:
                         'on a managed OpenAI-compatible chat endpoint; declare only levels your template supports'
                     )
             errors.extend(_placement_errors(ep))
-            errors.extend(_runtime_errors(ep))
+            if ep.engine == breeze.ENGINE:
+                errors.extend(breeze.errors(ep, self.models.get(ep.model)))
+            else:
+                errors.extend(_runtime_errors(ep))
         for bundle, members in self.bundles.items():
             for member in members:
                 if member not in self.endpoints:
@@ -644,6 +650,8 @@ class Catalog:
         share = sharing or ep.sharing
         if ep.engine in OPENAI_SERVER_ENGINES:
             request = self._resolve_openai_server(ep, share)
+        elif ep.engine == breeze.ENGINE:
+            request = breeze.request(ep, self.models[ep.model], share)
         elif ep.engine == OLLAMA:
             request = self._resolve_ollama(ep, share)
         else:

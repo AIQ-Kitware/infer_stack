@@ -767,6 +767,9 @@ def _emit_acquire(config, controller, outcome) -> int:
                 print(f'    pending: {endpoint} ({gid})')
             for hint in _oom_hints(controller, outcome):
                 print(f'    {hint}')
+        for connection in descriptor.get('endpoint_connections', {}).values():
+            print(f"  speech: {connection['base_url']} model={connection['model']}")
+            break
         _print_front_door(controller.backend.connection_info())
         if config.env_file:
             print(f'  env-file: {config.env_file}')
@@ -2652,7 +2655,7 @@ class TestCLI(_PathOverridesMixin):
     )
     json = kw.Value(False, isflag=True, help='Emit JSON instead of text.')
     protocol = kw.Value(
-        None, type=str, choices=['chat', 'completions'],
+        None, type=str, choices=['chat', 'completions', 'speech'],
         help="Which surface to hit. Default: the endpoint's declared "
              '`protocol` from the catalog, falling back to chat.',
     )
@@ -2689,6 +2692,9 @@ class TestCLI(_PathOverridesMixin):
             if protocol != 'chat':
                 raise SystemExit('test: images require the chat protocol')
             return cls._vision_test(config)
+
+        if protocol == 'speech':
+            return cls._speech_test(config)
 
         prompt = config.prompt if config.prompt is not None else 'Reply with the single word: ready.'
         max_tokens = config.max_tokens if config.max_tokens is not None else 32
@@ -2747,6 +2753,35 @@ class TestCLI(_PathOverridesMixin):
                  'seconds': round(dt, 3), 'reply': reply}, indent=2))
         else:
             print(f'{config.name}: ok ({dt:.2f}s) {reply!r}')
+        return 0
+
+    @classmethod
+    def _speech_test(cls, config):
+        import io
+        import time
+        import wave
+        import requests
+        from ..leasing import breeze
+        if config.max_tokens is not None:
+            raise SystemExit('test: --max-tokens is not a speech parameter')
+        base = (config.base_url or (f'http://127.0.0.1:{config.port}/v1' if config.port else breeze.BASE_URL)).rstrip('/')
+        start = time.monotonic()
+        try:
+            response = requests.post(base + '/audio/speech', json={
+                'model': breeze.MODEL_ALIAS, 'voice': 'ryan', 'input': config.prompt or 'Ready.',
+                'response_format': 'wav'}, timeout=float(config.timeout))
+            response.raise_for_status()
+            with wave.open(io.BytesIO(response.content)) as audio:
+                frames = audio.getnframes()
+                duration = frames / audio.getframerate()
+                if frames <= 0 or not audio.readframes(1):
+                    raise ValueError('empty audio')
+        except (requests.RequestException, wave.Error, EOFError, ValueError) as ex:
+            return _test_fail(config, base, str(ex))
+        result = {'endpoint': config.name, 'ok': True, 'seconds': round(time.monotonic() - start, 3),
+                  'audio_seconds': round(duration, 3), 'bytes': len(response.content)}
+        print(json.dumps(result, indent=2) if config.json else
+              f'{config.name}: ok ({result["seconds"]}s, {result["audio_seconds"]}s of WAV audio)')
         return 0
 
     @classmethod

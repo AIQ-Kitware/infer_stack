@@ -1414,6 +1414,53 @@ class CatalogPublishCLI(RemoteOptions, _PathOverridesMixin):
         return 0
 
 
+class CatalogBreezeCLI(_CatalogCommon):
+    """Register two pinned Breeze replicas and the named standing bundles."""
+    __command__ = 'breeze'
+    model_dir = kw.Value(None, type=str, required=True, help='Existing pinned Breeze model directory.')
+    voices_dir = kw.Value(None, type=str, required=True, help='Existing authorized voice references directory.')
+    qwen = kw.Value(None, type=str, help='Existing managed text endpoint for mixed and chat-only bundles.')
+    gpus = kw.Value('0,1', type=str, help='Exactly two distinct local GPU indices; first is the retained Breeze replica.')
+    fast = kw.Value(False, isflag=True, help='Enable the Breeze fast path.')
+    pin_qwen = kw.Value(False, isflag=True, help='Explicitly pin an unpinned vLLM/llama.cpp Qwen endpoint to the second GPU.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing import breeze
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        data = load_catalog_source(path)
+        try:
+            gpus = [int(s) for s in config.gpus.split(',')]
+            if len(gpus) != 2 or len(set(gpus)) != 2 or min(gpus) < 0:
+                raise ValueError('give two distinct nonnegative GPU indices')
+            if config.qwen:
+                ep = Catalog.from_dict(data).endpoints.get(config.qwen)
+                if ep is None or ep.external is not None or ep.protocol not in ('chat', 'completions'):
+                    raise ValueError('--qwen must name an existing managed text endpoint')
+                if ep.engine in ('vllm', 'llama.cpp'):
+                    current = ep.placement.get('gpu_indices')
+                    if current is None and config.pin_qwen:
+                        data['endpoints'][config.qwen].setdefault('placement', {})['gpu_indices'] = [gpus[1]]
+                    elif current != [gpus[1]]:
+                        raise ValueError(f'Qwen must be pinned to GPU {gpus[1]} for reversible switches; use --pin-qwen for an unpinned endpoint or adjust --gpus')
+                elif ep.engine == 'ollama':
+                    if Catalog.from_dict(data).hosts[ep.host].gpu_indices != [gpus[1]]:
+                        raise ValueError(f'pin the Qwen Ollama host to GPU {gpus[1]} first')
+                else:
+                    raise ValueError('unsupported Qwen engine for these bundles')
+            fragment = breeze.catalog_fragment(gpus, str(Path(config.model_dir).expanduser().resolve()),
+                                               str(Path(config.voices_dir).expanduser().resolve()),
+                                               qwen=config.qwen, fast=config.fast)
+            updated, added = merge_catalog_fragment(data, fragment)
+        except (ValueError, CatalogError) as ex:
+            raise SystemExit(str(ex)) from ex
+        _save_catalog(path, updated, dry_run=config.dry_run)
+        if not config.dry_run:
+            print('added: ' + (', '.join(added) or '(already registered)'))
+        return 0
+
+
 class CatalogModalCLI(kw.ModalCLI):
     """Edit the user serving catalog (models / endpoints / hosts / bundles)."""
 
@@ -1422,6 +1469,7 @@ class CatalogModalCLI(kw.ModalCLI):
     init = CatalogInitCLI
     suggest = CatalogSuggestCLI
     import_preset = CatalogImportCLI
+    breeze = CatalogBreezeCLI
     path = CatalogPathCLI
     show = CatalogShowCLI
     validate = CatalogValidateCLI

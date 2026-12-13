@@ -67,11 +67,16 @@ def build_descriptor(
     """
     wanted = list(lease.endpoints) if endpoints is None and lease is not None \
         else list(endpoints or [])
+    from . import breeze
+    speech = {}
     names: dict[str, str] = {}
     for deployment in deployments:
         for endpoint, payload in deployment.served.items():
             if endpoint in wanted:
-                if request_names and endpoint in request_names:
+                if deployment.engine == breeze.ENGINE:
+                    names[endpoint] = breeze.MODEL_ALIAS
+                    speech[endpoint] = {'base_url': breeze.BASE_URL, 'model': breeze.MODEL_ALIAS, 'protocol': 'speech', 'api_key': 'EMPTY'}
+                elif request_names and endpoint in request_names:
                     names[endpoint] = request_names[endpoint]
                 else:
                     names[endpoint] = _request_model_name(payload, endpoint)
@@ -97,6 +102,14 @@ def build_descriptor(
         for endpoint, payload in deployment.served.items()
         if endpoint in wanted
     }
+    if speech:
+        descriptor['endpoint_connections'] = speech
+        if len(speech) == len(ordered):
+            descriptor.update(base_url=breeze.BASE_URL, api_key_env=None, protocol='speech',
+                              models=[breeze.MODEL_ALIAS])
+            api_key = 'EMPTY'
+        else:
+            descriptor['models'] = [m for ep, m in ordered.items() if ep not in speech]
     if api_key:
         descriptor['api_key'] = api_key
     if cuda_visible_devices is not None:
@@ -121,6 +134,13 @@ def descriptor_env(descriptor: dict[str, Any]) -> dict[str, str]:
         env['INFER_STACK_API_KEY_ENV'] = descriptor['api_key_env']
     for endpoint, model in descriptor.get('endpoints', {}).items():
         env[_endpoint_var(endpoint)] = model
+    if descriptor.get('endpoint_connections'):
+        connections = descriptor['endpoint_connections']
+        for endpoint, connection in connections.items():
+            env[_endpoint_var(endpoint) + '_BASE_URL'] = connection['base_url']
+        first = next(iter(connections.values()))
+        env['BREEZE_BASE_URL'] = first['base_url']
+        env['BREEZE_MODEL'] = first['model']
     if descriptor.get('models'):
         env['INFER_STACK_MODELS'] = ','.join(descriptor['models'])
     if descriptor.get('cuda_visible_devices') is not None:

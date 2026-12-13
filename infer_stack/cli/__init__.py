@@ -40,6 +40,7 @@ from . import (  # noqa: F401
     options,
 )
 from .commands_catalog import CatalogModalCLI
+from .commands_workload import WorkloadModalCLI
 from .commands_kube import KubeModalCLI
 from .commands_ledger import LedgerModalCLI
 from .commands_images import ImageModalCLI
@@ -130,6 +131,7 @@ class ManageCLI(kw.ModalCLI):
 
     # Catalog editor (models / endpoints / hosts / bundles — no raw YAML)
     catalog = CatalogModalCLI
+    workload = WorkloadModalCLI
 
     # Deterministic mock endpoint for tests/dry-runs (no GPU, no API key)
     mock = MockModalCLI

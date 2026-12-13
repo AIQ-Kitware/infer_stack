@@ -66,6 +66,7 @@ from .gateway import (
     render_front_door,
     anthropic_transport_env,
 )
+from . import breeze
 from .launch import (
     OPENAI_SERVER_ENGINES, VLLM_DEFAULTS, effective_max_model_len,
     env_string, fill, translate_legacy,
@@ -153,6 +154,8 @@ def profile_images(profile: dict[str, Any]) -> list[str]:
             continue
         if req.engine in OPENAI_SERVER_ENGINES:      # same sources the render uses
             wanted.add((req.spec.get('runtime') or {}).get('image') or images['vllm'])
+        elif req.engine == breeze.ENGINE:
+            wanted.add(req.spec['runtime']['image'])
         elif req.engine == 'ollama':
             wanted.add(req.spec.get('image') or images['ollama'])
     return sorted(wanted)
@@ -645,6 +648,11 @@ def render_compose(
     unrenderable: set[str] = set()
     errors: list[str] = []
     ordered = sorted(deployments, key=lambda g: (g.created_at, g.id))
+    breeze_workers = []
+    breeze_deployments = [d for d in ordered if d.engine == breeze.ENGINE and d.id in assignments]
+    incompatible_breeze = bool(breeze_deployments and any(
+        breeze.pool_signature(d) != breeze.pool_signature(breeze_deployments[0])
+        for d in breeze_deployments))
     vllm_i = 0
     ollama_i = 0
     for deployment in ordered:
@@ -655,6 +663,8 @@ def render_compose(
             # Unique-per-deployment names in dynamic-routing mode so same-model
             # --dedicated deployments don't collapse onto one container/GPU.
             name = openai_service_name(deployment, unique=dynamic_routing)
+        elif deployment.engine == breeze.ENGINE:
+            name = breeze.worker_name(deployment)
         elif deployment.engine == 'ollama':
             name = ollama_service_name(deployment)
         else:
@@ -684,7 +694,14 @@ def render_compose(
         # that killed readiness mid-request). Omitting it makes each upstream's
         # rendered service depend only on the deployment itself -> no churn, the
         # same no-blip property the static gateway config already has.
-        if deployment.engine in OPENAI_SERVER_ENGINES:
+        if deployment.engine == breeze.ENGINE:
+            if incompatible_breeze or len(gpus) != 1:
+                unrenderable.add(deployment.id)
+                errors.append(f'{deployment.id}: Breeze pool requires identical runtime/model settings and one GPU per worker')
+                continue
+            services[name] = breeze.worker_service(deployment, gpus)
+            breeze_workers.append((name, gpus[0]))
+        elif deployment.engine in OPENAI_SERVER_ENGINES:
             port = None if litellm else VLLM_HOST_PORT_BASE + vllm_i
             vllm_i += 0 if litellm else 1
             services[name] = _vllm_service(deployment, gpus, port, images, state)
@@ -696,6 +713,10 @@ def render_compose(
             services[name] = _ollama_service(deployment, gpus, port, images, state)
             ollama_native_urls.append(f'http://{name}:{OLLAMA_CONTAINER_PORT}')
         service_map[name] = deployment.id
+
+    if breeze_workers:
+        services[breeze.GATEWAY] = breeze.gateway_service(
+            breeze_workers, (state or {}).get('runtime') or default_state_paths()['runtime'])
 
     if routes is None and dynamic_routes is None:
         routes, dynamic_routes = front_door_routes(
@@ -1731,6 +1752,8 @@ class ComposeBackend(ConvergeScaffold):
                 name = openai_service_name(
                     deployment, unique=self.dynamic_routing
                 )
+            elif deployment.engine == breeze.ENGINE:
+                name = breeze.worker_name(deployment)
             elif deployment.engine == 'ollama':
                 name = ollama_service_name(deployment)
             else:
@@ -2509,6 +2532,9 @@ class ComposeBackend(ConvergeScaffold):
         from .profile import validate_requests_against
 
         validate_requests_against(self.catalog, requests)
+        for request in requests:
+            if request.engine == breeze.ENGINE:
+                breeze.check_assets(request)
 
     def upstream_check(self) -> dict[str, dict[str, Any]]:
         """Probe each model upstream by name from inside the gateway's network.
@@ -2688,6 +2714,9 @@ class ComposeBackend(ConvergeScaffold):
             if failure is not None:
                 return Readiness(False, failure, fatal=True)
             return Readiness(False, 'container not running')
+        if deployment.engine == breeze.ENGINE:
+            ok, reason = breeze.ready(deployment, self.http)
+            return Readiness(ok, reason)
         served = deployment.served.get(endpoint) or {}
         protocol = served.get('protocol') or 'chat'
         if deployment.engine == 'ollama':

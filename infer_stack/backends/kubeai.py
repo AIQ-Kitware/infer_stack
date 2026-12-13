@@ -1189,6 +1189,8 @@ class KubeaiBackend(ConvergeScaffold):
         from ..leasing.profile import validate_requests_against
 
         validate_requests_against(self.catalog, requests)
+        if any(r.engine == 'breeze' for r in requests):
+            raise ValueError('Breeze TTS is currently supported only by the Compose backend')
 
     def use_profile(self, profile: dict) -> None:
         if profile.get('backend') != 'kubeai':
