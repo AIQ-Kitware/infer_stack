@@ -7,6 +7,8 @@ from __future__ import annotations
 
 SPEED_CONTEXTS = '8192,28672,57344,114688,184320,237568'
 SPEED_GENERATION_TOKENS = 512
+SCREEN_CONTEXTS = '8192,28672'
+SCREEN_BUDGET_SECONDS = 900
 
 
 def _tensor_command(command):
@@ -33,7 +35,7 @@ def _tensor_command(command):
     return cmd
 
 
-def performance_suite(args, expected, endpoints):
+def performance_suite(args, expected, endpoints, *, screening=False):
     """Return a normal benchmark suite; pins are explicit, not inherited.
 
     Compare the existing model at common prompt lengths, including long input
@@ -72,26 +74,36 @@ def performance_suite(args, expected, endpoints):
             changes['runtime.env.LLAMA_ARG_N_GPU_LAYERS'] = 'all'
         return {'profile': name, 'set': changes}
 
-    cases = []
-    for name in (q0, q1):
-        for capacity in (32768, 65536, 131072, 196608, 262144):
-            cases.append(entry(name, capacity))
-    for capacity in (65536, 131072, 196608, 262144):
-        cases.append(entry(dual, capacity))
-    # F16 is another plausible speed/capacity tradeoff, not just a tensor requirement.
-    for name in (q0, q1, dual):
-        cases.append(entry(name, 131072, cache='f16'))
-    cases.append(entry(dual, 196608, cache='f16'))
-    for ratio in ('2,1', '1,2'):
-        cases.append(entry(dual, 131072, ratio=ratio))
-    # Same K/V precision and configured context for the layer/tensor comparison.
-    # True tensor splitting is experimental and incompatible with quantized KV
-    # on the pinned llama.cpp source; do not conflate it with the layer sweep.
-    cases.append(entry(dual, 65536, cache='f16'))
-    cases.append(entry(dual, 65536, split='tensor', cache='f16', tensor=True))
+    if screening:
+        # Spend the first few model loads on the actual open questions. The
+        # first GPU's 128 Ki baseline is already available from the full study.
+        # Keep the matched layer/tensor pair adjacent; try the more speculative
+        # asymmetric placement last, in case the deadline truncates the sweep.
+        cases = [entry(q1, 131072), entry(dual, 131072), entry(dual, 196608),
+                 entry(dual, 65536, cache='f16'),
+                 entry(dual, 65536, split='tensor', cache='f16', tensor=True),
+                 entry(dual, 131072, ratio='1,2' if expected[dual][1] == expected[q1][0] else '2,1')]
+    else:
+        cases = []
+        for name in (q0, q1):
+            for capacity in (32768, 65536, 131072, 196608, 262144):
+                cases.append(entry(name, capacity))
+        for capacity in (65536, 131072, 196608, 262144):
+            cases.append(entry(dual, capacity))
+        # F16 is another plausible speed/capacity tradeoff, not just a tensor requirement.
+        for name in (q0, q1, dual):
+            cases.append(entry(name, 131072, cache='f16'))
+        cases.append(entry(dual, 196608, cache='f16'))
+        for ratio in ('2,1', '1,2'):
+            cases.append(entry(dual, 131072, ratio=ratio))
+        # Same K/V precision and configured context for the layer/tensor comparison.
+        # True tensor splitting is experimental and incompatible with quantized KV
+        # on the pinned llama.cpp source; do not conflate it with the layer sweep.
+        cases.append(entry(dual, 65536, cache='f16'))
+        cases.append(entry(dual, 65536, split='tensor', cache='f16', tensor=True))
     return {
         'schema': 'infer-stack-benchmark-suite/1',
-        'name': 'qwen-speed-context-study',
+        'name': 'qwen-speed-context-screen' if screening else 'qwen-speed-context-study',
         'endpoints': cases,
         'workload': {
             'contexts': [int(x.strip()) for x in args.contexts.split(',')],
@@ -100,8 +112,8 @@ def performance_suite(args, expected, endpoints):
             'modalities': ['text'],
         },
         'execution': {
-            'timeout': args.timeout,
-            'request_timeout': args.timeout,
+            'timeout': min(args.timeout, 180) if screening else args.timeout,
+            'request_timeout': min(args.timeout, 90) if screening else args.timeout,
             'incompatible_hardware': 'skip',
         },
     }

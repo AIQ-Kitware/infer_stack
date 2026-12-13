@@ -233,7 +233,7 @@ requirement. The benchmark uses the existing durable ledger and report archive.
 A test attempts to restore the original endpoint set (not the original warm
 containers or jobs) on success or failure. A failed restoration is reported;
 Ctrl-C/host failure cannot guarantee recovery. Do not run this against a slot
-serving important traffic. The printed `workload-results.zip` contains the
+serving important traffic. The printed hyperlink opens the results directory. `workload-results.zip` contains the
 structured test results, sampled telemetry, and any benchmark archive or partial
 ledger. It does not contain environment files, raw Docker logs or a catalog
 copy. Raw operational diagnostics remain on the local terminal.
@@ -254,3 +254,28 @@ The default performance sweep has one repetition with three prefix phases,
 skip it). Use `--repeats` or `--contexts` to refine later measurements. No
 persistent endpoint definitions are added. This measures serving performance,
 not answer quality or guaranteed desktop headroom.
+
+### Short screening study
+
+Prefer `--performance-screen` for exploration after obtaining a first-GPU
+128 Ki Q8 baseline. It samples six variants, beginning with the other single
+GPU and dual-GPU layer split, then the larger allocation, matched F16
+layer/tensor pair, and one asymmetric split favoring the second single-GPU
+profile. It defaults to 8,192 and 28,672 input tokens, 512 generated tokens,
+one repeat, and the native three prefix phases. The screen probes configured
+capacity, not near-full-context usability.
+
+`--screen-budget` (default 900 seconds) limits native benchmark wall time.
+The screen also caps per-case acquisition at 180 seconds and request timeout
+at 90 seconds. The parent signals the child once at the budget or Ctrl-C,
+waits for cooperative lease cleanup and partial export, and then restores
+the original slot. Cleanup/restoration can extend past the budget; there is
+no forced kill. Partial coverage is reported explicitly in `result.json`.
+No need to watch GPU state or run commands during the test.
+
+To stop a pre-budget harness already running a native benchmark, run
+`python -m dev.e2e_tests.stop_workload_benchmark REPORT_DIR`. The Linux helper
+identifies the benchmark by its exact results/archive arguments and workload
+parent, signals only that child, and waits for the wrapper to finish cleanup
+and restoration. It does not release arbitrary leases or interrupt a new
+campaign. The old harness may report failure on intentional cancellation.

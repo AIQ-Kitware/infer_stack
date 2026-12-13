@@ -148,3 +148,64 @@ def test_tensor_command_preserves_recipe():
     assert _tensor_command(['--ctx-size', '65536'])[-2:] == ['--fit', 'off']
     with pytest.raises(ValueError, match='ambiguous'):
         _tensor_command(['--fit', 'on', '--fit', 'off'])
+
+
+def test_screen_prioritizes_multigpu_and_limits_time():
+    from dev.e2e_tests.qwen_performance import performance_suite
+    args = SimpleNamespace(qwen=['first', 'second', 'both'], contexts='8192,28672',
+                           generation_tokens=512, repeats=1, timeout=1800)
+    pins = {'first': [4], 'second': [7], 'both': [7, 4]}
+    command = ['--ctx-size', '{max_model_len}', '--fit', 'on']
+    endpoints = {name: {'model': 'same', 'runtime': {'image': 'same', 'command': command}}
+                 for name in args.qwen}
+    suite = performance_suite(args, pins, endpoints, screening=True)
+    cases = suite['endpoints']
+    assert len(cases) == 6
+    assert [c['profile'] for c in cases] == ['second'] + ['both'] * 5
+    assert [c['set']['runtime.max_model_len'] for c in cases] == [131072, 131072, 196608, 65536, 65536, 131072]
+    assert cases[3]['set']['runtime.env.LLAMA_ARG_CACHE_TYPE_K'] == 'f16'
+    assert cases[4]['set']['runtime.env.LLAMA_ARG_SPLIT_MODE'] == 'tensor'
+    assert cases[5]['set']['runtime.env.LLAMA_ARG_TENSOR_SPLIT'] == '2,1'
+    assert suite['execution']['timeout'] == 180
+    assert suite['execution']['request_timeout'] == 90
+
+
+def test_budget_cooperatively_stops_child(monkeypatch):
+    proc = Mock()
+    proc.wait.side_effect = [w.subprocess.TimeoutExpired('bench', 900), 130]
+    manager = Mock()
+    manager.__enter__ = Mock(return_value=proc)
+    manager.__exit__ = Mock(return_value=False)
+    popen = Mock(return_value=manager)
+    monkeypatch.setattr(w.subprocess, 'Popen', popen)
+    assert w.run_benchmark_child(['bench'], budget_seconds=900, logger=Mock()) == (130, True)
+    assert popen.call_args.kwargs['start_new_session']
+    proc.send_signal.assert_called_once_with(w.signal.SIGINT)
+    proc.kill.assert_not_called()
+    assert proc.wait.call_args_list[0].kwargs == {'timeout': 900}
+    assert proc.wait.call_args_list[1].kwargs == {}
+
+
+def test_keyboard_interrupt_reaps_benchmark(monkeypatch):
+    proc = Mock()
+    proc.wait.side_effect = [KeyboardInterrupt(), 130]
+    manager = Mock()
+    manager.__enter__ = Mock(return_value=proc)
+    manager.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(w.subprocess, 'Popen', Mock(return_value=manager))
+    with pytest.raises(KeyboardInterrupt):
+        w.run_benchmark_child(['bench'], logger=Mock())
+    proc.send_signal.assert_called_once_with(w.signal.SIGINT)
+    proc.kill.assert_not_called()
+    assert proc.wait.call_count == 2
+
+
+def test_stop_matches_exact_report(tmp_path):
+    from dev.e2e_tests.stop_workload_benchmark import matches_benchmark
+    cmd = ['/bin/python', '/bin/infer-stack', 'benchmark', 'run',
+           '--results', str(tmp_path / 'benchmark-observations.jsonl'),
+           '--archive', str(tmp_path / 'benchmark.zip')]
+    assert matches_benchmark(cmd, tmp_path)
+    assert not matches_benchmark(cmd, tmp_path / 'different')
+    assert not matches_benchmark(cmd[:2] + ['catalog', 'run'] + cmd[4:], tmp_path)
+    assert not matches_benchmark(cmd[:-1], tmp_path)

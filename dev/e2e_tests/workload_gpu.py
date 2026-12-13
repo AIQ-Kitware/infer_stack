@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import re
 from pathlib import Path
 import signal
@@ -170,6 +171,41 @@ def llama_model_buffers(row, docker_env):
             for match in re.finditer(r'\b(CUDA\d+)\s+model buffer size\s*=\s*([0-9.]+)\s*MiB', result.stdout)]
 
 
+def run_benchmark_child(command, *, budget_seconds=None, logger):
+    """Cancel cooperatively and reap before restoring the standing workload.
+
+    The native campaign catches SIGINT, releases its own lease and exports
+    partial observations. A separate session avoids terminal Ctrl-C racing
+    the parent's cancellation; never kill the child while it is cleaning up.
+    The budget limits measurement time, not cleanup or model restoration.
+    """
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True) as proc:
+        previous = {}
+
+        def stop_and_wait():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous[sig] = signal.signal(sig, signal.SIG_IGN)
+            try:
+                try:
+                    proc.send_signal(signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+                return proc.wait()
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
+
+        try:
+            return proc.wait(timeout=budget_seconds), False
+        except subprocess.TimeoutExpired:
+            logger.info('Screening measurement budget reached; finalizing partial results and releasing benchmark lease')
+            return stop_and_wait(), True
+        except BaseException:
+            logger.info('Stopping benchmark; allowing lease cleanup and partial report export')
+            stop_and_wait()
+            raise
+
+
 class Harness:
     def __init__(self, args, root, expected, speech_url, logger):
         self.args, self.root, self.expected = args, root, expected
@@ -263,12 +299,14 @@ class Harness:
 
     def benchmark(self):
         suite_path = None
-        if getattr(self.args, 'performance_sweep', False):
+        screening = getattr(self.args, 'performance_screen', False)
+        if screening or getattr(self.args, 'performance_sweep', False):
             import yaml
             from .qwen_performance import performance_suite
             # Construct/validate before releasing the standing workload.
             catalog = Path(self.cli('catalog', 'path', capture=True).strip())
-            suite = performance_suite(self.args, self.expected, yaml.safe_load(catalog.read_text())['endpoints'])
+            suite = performance_suite(self.args, self.expected, yaml.safe_load(catalog.read_text())['endpoints'],
+                                      screening=screening)
             suite_path = self.root / 'performance-suite.yaml'
             suite_path.write_text(yaml.safe_dump(suite, sort_keys=False))
             plan = json.loads(self.cli('benchmark', 'run', '--suite', suite_path, '--plan-only', capture=True))
@@ -293,18 +331,38 @@ class Harness:
             *self.args.qwen, '--contexts', self.args.contexts,
             '--generation-tokens', self.args.generation_tokens, '--repeats', self.args.repeats,
             '--timeout', self.args.timeout, '--request-timeout', self.args.timeout])
-        self.cli('benchmark', 'run', *selection,
-                 '--results', self.root / 'benchmark-observations.jsonl',
-                 '--output', self.root / 'benchmark-report', '--archive', self.root / 'benchmark.zip')
-        rows = [json.loads(line) for line in (self.root / 'benchmark-observations.jsonl').read_text().splitlines()]
-        for name in self.args.qwen:
-            trials = [r for r in rows if r.get('profile') == name and r.get('kind') == 'trial' and r.get('status') == 'ok']
-            require(trials, f'{name}: benchmark has no successful trials')
-            require(all(sorted(r.get('assigned_gpu_indices') or []) == sorted(self.expected[name]) for r in trials),
-                    f'{name}: benchmark placement mismatch')
-        require((self.root / 'benchmark.zip').is_file(), 'native benchmark archive missing')
+        command = ['infer-stack', 'benchmark', 'run', *map(str, selection),
+                   '--results', str(self.root / 'benchmark-observations.jsonl'),
+                   '--output', str(self.root / 'benchmark-report'),
+                   '--archive', str(self.root / 'benchmark.zip')]
+        self.logger.info('Running {}', ' '.join(command))
+        exit_code, budget_reached = run_benchmark_child(
+            command, budget_seconds=self.args.screen_budget if screening else None, logger=self.logger)
+        self.report.update(benchmark_exit_code=exit_code, measurement_budget_reached=budget_reached)
         require(not self.leases(), 'benchmark left an active lease')
-        self.report['benchmark'] = 'passed'
+        ledger = self.root / 'benchmark-observations.jsonl'
+        rows = [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+        names = {entry['profile'] for entry in suite['endpoints']} if suite_path is not None else set(self.args.qwen)
+        successful = set()
+        for r in rows:
+            if r.get('kind') != 'trial' or r.get('status') != 'ok':
+                continue
+            name = r.get('profile')
+            require(name in names, f'unexpected benchmark profile: {name}')
+            require(sorted(r.get('assigned_gpu_indices') or []) == sorted(self.expected[name]),
+                    f'{name}: benchmark placement mismatch')
+            successful.add(name)
+        require(successful, 'benchmark has no successful trials')
+        require((self.root / 'benchmark.zip').is_file(), 'native benchmark archive missing')
+        self.report['benchmark_profiles_measured'] = sorted(successful)
+        if screening:
+            # A timed screen or unsupported experimental variant can still be
+            # valuable. Report partial coverage explicitly, never call it a pass.
+            self.report['benchmark'] = 'partial' if budget_reached or exit_code or successful != names else 'passed'
+        else:
+            require(exit_code == 0, f'benchmark failed (exit {exit_code})')
+            require(successful == names, 'benchmark has profiles without successful trials')
+            self.report['benchmark'] = 'passed'
 
     def run(self):
         initial = self.leases()
@@ -322,13 +380,13 @@ class Harness:
             try:
                 b0, b1 = self.args.breeze
                 q0, q1, dual = self.args.qwen
-                if getattr(self.args, 'performance_sweep', False):
+                if getattr(self.args, 'performance_sweep', False) or getattr(self.args, 'performance_screen', False):
                     # Already validated these base profiles in the placement run.
                     # Do not unload/reload them for redundant smoke tests.
                     self.benchmark()
                 else:
                     self.smoke_and_benchmark(initial, b0, b1, q0, q1, dual)
-                self.report['status'] = 'passed'
+                self.report['status'] = 'partial' if self.report.get('benchmark') == 'partial' else 'passed'
             except BaseException as exc:
                 failure = exc
                 if self.report.get('benchmark') == 'running':
@@ -392,6 +450,8 @@ def main():
     from infer_stack._terminal import print_artifact_path
     from infer_stack.paths import data_root
     import yaml
+    from .qwen_performance import (SCREEN_BUDGET_SECONDS, SCREEN_CONTEXTS,
+                                  SPEED_CONTEXTS, SPEED_GENERATION_TOKENS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--slot', required=True, help='Standing slot the test may temporarily replace and restore')
     parser.add_argument('--breeze', nargs=2, required=True, metavar=('FIRST', 'SECOND'))
@@ -399,26 +459,32 @@ def main():
     parser.add_argument('--apply', action='store_true', help='Authorize unloading/replacing the selected slot')
     parser.add_argument('--repeat-breeze', action='store_true', help='Also exercise single/dual/single speech transitions')
     parser.add_argument('--benchmark', action='store_true', help='Run native Qwen comparison after smoke tests')
-    parser.add_argument('--performance-sweep', action='store_true',
-                        help='Skip smoke tests; compare transient context, cache and split variants')
+    performance = parser.add_mutually_exclusive_group()
+    performance.add_argument('--performance-sweep', action='store_true',
+                             help='Skip smoke tests; compare the full context/cache/split matrix')
+    performance.add_argument('--performance-screen', action='store_true',
+                             help='Sample six priority variants within a measurement time budget')
+    parser.add_argument('--screen-budget', type=float, default=SCREEN_BUDGET_SECONDS,
+                        help='Screening measurement seconds, excluding cleanup/restoration (default: 900)')
     parser.add_argument('--timeout', type=float, default=1800)
     parser.add_argument('--sample-interval', type=float, default=1)
     parser.add_argument('--contexts', default=None)
     parser.add_argument('--generation-tokens', type=int, default=None)
     parser.add_argument('--repeats', type=int, default=None)
     args = parser.parse_args()
-    from .qwen_performance import SPEED_CONTEXTS, SPEED_GENERATION_TOKENS
+    performance_mode = args.performance_sweep or args.performance_screen
     if args.contexts is None:
-        args.contexts = SPEED_CONTEXTS if args.performance_sweep else '2048,16384'
+        args.contexts = SCREEN_CONTEXTS if args.performance_screen else (SPEED_CONTEXTS if args.performance_sweep else '2048,16384')
     if args.generation_tokens is None:
-        args.generation_tokens = SPEED_GENERATION_TOKENS if args.performance_sweep else 128
+        args.generation_tokens = SPEED_GENERATION_TOKENS if performance_mode else 128
     if args.repeats is None:
-        args.repeats = 1 if args.performance_sweep else 2
-    if args.performance_sweep and args.repeat_breeze:
-        parser.error('--performance-sweep skips smoke tests; omit --repeat-breeze')
+        args.repeats = 1 if performance_mode else 2
+    if performance_mode and (args.repeat_breeze or args.benchmark):
+        parser.error('performance modes skip smoke tests; omit --repeat-breeze and --benchmark')
     if not args.apply:
         parser.error('--apply required: this temporarily stops models in the selected slot')
-    if min(args.timeout, args.sample_interval, args.generation_tokens, args.repeats) <= 0:
+    if not all(math.isfinite(x) and x > 0 for x in (args.timeout, args.sample_interval,
+                                                     args.generation_tokens, args.repeats, args.screen_budget)):
         parser.error('timeouts, sample interval and benchmark counts must be positive')
     logger = configure_logging()
     parent = data_root()
@@ -452,7 +518,7 @@ def main():
                 path = root / name
                 if path.is_file():
                     z.write(path, name)
-        print_artifact_path('Workload results', archive)
+        print_artifact_path('Workload results folder', archive.parent, suffix=f' (contains {archive.name})')
     return code
 
 
