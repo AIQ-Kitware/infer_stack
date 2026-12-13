@@ -31,6 +31,19 @@ performance report before successful measurements exist. See `docs/qwen4.md`
 for the measured 128K F16 and 196k Q8 vision profiles and their tradeoffs.
 
 
+## Live integration tests
+
+Use a single, self-contained invocation on the serving host. Any evidence
+needed to judge the test (GPU memory and utilization, negotiated PCIe links,
+container identity, placement, readiness or concurrent request results) must
+be collected by the test while it runs, not by asking the operator to monitor
+another terminal. Put assertions in the harness, save useful failure evidence,
+and print a result artifact path. Use native benchmark telemetry and archives
+for performance sweeps. Live tests must scope changes to explicitly authorized
+leases/workload slots, refuse conflicting active leases, and attempt restoration
+on failure or interruption. Never silently claim a sampled or inferred fact is
+an engine measurement.
+
 ## Developer journal
 Keep a running journal at `dev/journals/<agent_name>.md` (e.g.
 `dev/journals/codex.md`) to capture the story of the work (decisions, progress,

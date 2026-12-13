@@ -1,0 +1,113 @@
+"""No Docker or GPU: exercise the opt-in live harness's safety and evidence checks."""
+import io
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from dev.e2e_tests import workload_gpu as w
+
+
+def lease(name, lid='lease-1', owner='infer-stack:workload:default'):
+    return dict(id=lid, owner=owner, state='active', endpoints=[name])
+
+
+def instance(name, gpu, **overrides):
+    return dict(id='container-' + name, started='initial', restarts=0,
+                serves=[name], gpus=gpu, state='running', all_gpus=False,
+                runtime='docker', **overrides)
+
+
+def test_refuses_foreign_and_duplicate_leases():
+    status = {'leases': [lease('a')]}
+    assert w.active_for(status, 'infer-stack:workload:default') == {'a': 'lease-1'}
+    status['leases'].append(lease('b', 'lease-2', 'other-owner'))
+    with pytest.raises(w.TestFailure, match='other active leases'):
+        w.active_for(status, 'infer-stack:workload:default')
+    status['leases'][-1] = lease('a', 'lease-2')
+    with pytest.raises(w.TestFailure, match='duplicate'):
+        w.active_for(status, 'infer-stack:workload:default')
+
+
+def test_actual_placement_and_continuity():
+    before = {'a': instance('a', [0])}
+    after = w.physical_rows([before['a'], instance('b', [1])], ['a', 'b'], {'a': [0], 'b': [1]})
+    w.check_retained(before, after, {'a': '1'}, {'a': '1', 'b': '2'})
+    with pytest.raises(w.TestFailure, match='actual GPUs'):
+        w.physical_rows([instance('a', [0])], ['a'], {'a': [1]})
+    with pytest.raises(w.TestFailure, match='lease replaced'):
+        w.check_retained(before, after, {'a': '1'}, {'a': '3'})
+    with pytest.raises(w.TestFailure, match='container changed'):
+        w.check_retained(before, {'a': {**after['a'], 'started': 'new'}}, {'a': '1'}, {'a': '1'})
+
+
+def test_compute_memory_attributed_to_container(monkeypatch):
+    monkeypatch.setattr(w, 'query_smi', lambda *_: [
+        {'gpu_uuid': 'a', 'pid': '321', 'used_gpu_memory': '1024'},
+        {'gpu_uuid': 'b', 'pid': '321', 'used_gpu_memory': '2048'},
+        {'gpu_uuid': 'b', 'pid': '654', 'used_gpu_memory': '4096'},
+    ])
+    monkeypatch.setattr(w.subprocess, 'check_output', lambda *_a, **_kw: 'PID\n321\n')
+    evidence = w.gpu_process_evidence({'q': instance('q', [0, 1])}, [
+        {'uuid': 'a', 'index': '0'}, {'uuid': 'b', 'index': '1'}], {})
+    assert evidence == {'q': {0: 1024, 1: 2048}}
+
+
+def test_gpu_monitor_tracks_headroom_and_failure(tmp_path, monkeypatch):
+    monitor = w.Monitor(tmp_path / 'gpu.jsonl', 1)
+    monitor.stage = 'dual'
+    data = [{'index': '0', 'memory.free': '3000'}]
+    monkeypatch.setattr(w, 'query_smi', lambda *_: data)
+    file = io.StringIO()
+    monitor.sample(file)
+    data[0]['memory.free'] = '400'
+    monitor.sample(file)
+    data.clear()
+    monitor.sample(file)
+    assert monitor.summary() == {'samples': 2, 'errors': 1,
+                                 'minimum_free_mib': [{'stage': 'dual', 'gpu': '0', 'mib': 400}]}
+    assert json.loads(file.getvalue().splitlines()[-1])['error']
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_restores_workload_after_test(tmp_path, monkeypatch, failure):
+    args = SimpleNamespace(slot='default', breeze=['b0', 'b1'], qwen=['q0', 'q1', 'qd'],
+                           sample_interval=1, repeat_breeze=False, benchmark=False)
+    expected = {'b0': [0], 'b1': [1], 'q0': [0], 'q1': [1], 'qd': [0, 1]}
+    h = w.Harness(args, tmp_path, expected, 'http://127.0.0.1:12345', Mock())
+    initial = {'b0': '1', 'q1': '2'}
+    h.leases = lambda: initial
+    h.ps = lambda: [instance('b0', [0]), instance('q1', [1])]
+    monkeypatch.setattr(w, 'query_smi', lambda *_: [{'index': '0'}, {'index': '1'}])
+    monkeypatch.setattr(w.subprocess, 'check_output', lambda *_a, **_kw: 'topology')
+    h.monitor = Mock()
+    h.monitor.count = 10
+    h.monitor.errors = 0
+    h.monitor.__enter__ = Mock(return_value=h.monitor)
+    h.monitor.__exit__ = Mock(return_value=False)
+    h.monitor.summary.return_value = {}
+    h.switch = Mock(return_value=initial)
+
+    def step(label, names, previous=None):
+        h.changed = True
+        if label == 'qwen-dual' and failure:
+            raise w.TestFailure('dual failed')
+
+    h.step = step
+    if failure:
+        with pytest.raises(w.TestFailure, match='dual failed'):
+            h.run()
+    else:
+        h.run()
+    h.switch.assert_called_once_with(['b0', 'q1'])
+    assert h.report['restoration'] == 'passed'
+
+
+def test_model_buffer_log_projection(monkeypatch):
+    text = ('load: CUDA0 model buffer size = 1234.50 MiB\n'
+            'load: CUDA1 model buffer size = 987.25 MiB\n'
+            'irrelevant text that must not be exported\n')
+    monkeypatch.setattr(w.subprocess, 'run', lambda *_a, **_kw: SimpleNamespace(stdout=text))
+    assert w.llama_model_buffers(instance('q', [0, 1]), {}) == [
+        {'device': 'CUDA0', 'mib': 1234.50}, {'device': 'CUDA1', 'mib': 987.25}]

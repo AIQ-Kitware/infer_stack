@@ -201,3 +201,39 @@ with their log tails so a single file tells you what broke and where.
 
 Each run uses a fresh `INFER_STACK_DATA_DIR` inside its results dir, so runs are
 independent and the ledger/compose artifacts travel with the report.
+
+## Live Breeze / dual-GPU llama.cpp workload validation
+
+On the real local Compose host, with two pinned Breeze endpoints and three
+pinned llama.cpp endpoints (first GPU, second GPU, both GPUs), run:
+
+```bash
+python -m dev.e2e_tests.workload_gpu --slot default --apply \
+    --breeze BREEZE_FIRST BREEZE_SECOND \
+    --qwen QWEN_FIRST QWEN_SECOND QWEN_DUAL --benchmark
+```
+
+Use the actual local aliases; the harness reads physical GPU pins and the
+speech gateway URL from the configured catalog. `--apply` authorizes temporarily
+replacing the selected standing workload. It rejects any other active lease or
+initial slot containing unrelated endpoints before changing anything. It checks
+the mixed workload, dual-GPU Qwen, and (with `--benchmark`) serial native Qwen
+performance sweeps. Add `--repeat-breeze` for single/dual/single speech-pool
+transitions. Omit `--benchmark` for only the live readiness and placement tests.
+There are no prompts, parallel terminal commands or manual sampling steps.
+
+The harness samples all host GPU memory and negotiated links throughout startup
+and serving, checks actual Docker reservations and container continuity, and
+associates CUDA process memory with the corresponding container. When available,
+numeric llama.cpp model-buffer diagnostics add evidence about actual model
+placement; CUDA memory alone is not proof of the layer distribution. It records
+sampled minimum free VRAM rather than declaring an unmeasured desktop headroom
+requirement. The benchmark uses the existing durable ledger and report archive.
+
+A test attempts to restore the original endpoint set (not the original warm
+containers or jobs) on success or failure. A failed restoration is reported;
+Ctrl-C/host failure cannot guarantee recovery. Do not run this against a slot
+serving important traffic. The printed `workload-results.zip` contains the
+structured test results, sampled telemetry, and any benchmark archive or partial
+ledger. It does not contain environment files, raw Docker logs or a catalog
+copy. Raw operational diagnostics remain on the local terminal.
