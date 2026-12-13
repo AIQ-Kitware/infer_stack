@@ -14,7 +14,7 @@ MAYA_IMAGE = f'local/infer-stack-maya-inkling-mini:{MAYA_REF[:12]}-cuda128-sm86-
 
 BREEZE_SOURCE_REF = 'daa6cb2efe5471f09369229f322d20bb956cb3c3'
 BREEZE_MODEL_REF = '4ac47e7f95520cb6999c9143cc405c7f17b85a20'
-BREEZE_IMAGE = f'local/infer-stack-breeze-tts2:{BREEZE_SOURCE_REF[:12]}-cu126-r1'
+BREEZE_IMAGE = f'local/infer-stack-breeze-tts2:{BREEZE_SOURCE_REF[:12]}-cu126-r2'
 
 IMAGE_RECIPES = {
     BREEZE_IMAGE: Path(__file__).resolve().parent / 'breeze_tts2',

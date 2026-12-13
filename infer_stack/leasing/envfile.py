@@ -74,8 +74,10 @@ def build_descriptor(
         for endpoint, payload in deployment.served.items():
             if endpoint in wanted:
                 if deployment.engine == breeze.ENGINE:
-                    names[endpoint] = breeze.MODEL_ALIAS
-                    speech[endpoint] = {'base_url': breeze.BASE_URL, 'model': breeze.MODEL_ALIAS, 'protocol': 'speech', 'api_key': 'EMPTY'}
+                    rt = breeze.runtime_settings(deployment.spec['runtime'])
+                    names[endpoint] = rt['model_alias']
+                    speech[endpoint] = {'base_url': breeze.base_url(rt), 'model': rt['model_alias'],
+                                        'protocol': 'speech', 'api_key': 'EMPTY'}
                 elif request_names and endpoint in request_names:
                     names[endpoint] = request_names[endpoint]
                 else:
@@ -105,8 +107,9 @@ def build_descriptor(
     if speech:
         descriptor['endpoint_connections'] = speech
         if len(speech) == len(ordered):
-            descriptor.update(base_url=breeze.BASE_URL, api_key_env=None, protocol='speech',
-                              models=[breeze.MODEL_ALIAS])
+            connection = next(iter(speech.values()))
+            descriptor.update(base_url=connection['base_url'], api_key_env=None, protocol='speech',
+                              models=list(dict.fromkeys(c['model'] for c in speech.values())))
             api_key = 'EMPTY'
         else:
             descriptor['models'] = [m for ep, m in ordered.items() if ep not in speech]

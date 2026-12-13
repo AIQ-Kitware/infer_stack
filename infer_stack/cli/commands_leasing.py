@@ -2764,11 +2764,23 @@ class TestCLI(_PathOverridesMixin):
         from ..leasing import breeze
         if config.max_tokens is not None:
             raise SystemExit('test: --max-tokens is not a speech parameter')
-        base = (config.base_url or (f'http://127.0.0.1:{config.port}/v1' if config.port else breeze.BASE_URL)).rstrip('/')
+        # Read the endpoint's configured connection, not a fixed host port.
+        ep = _catalog_endpoint(config, config.name)
+        runtime = ep.runtime if ep is not None and ep.engine == breeze.ENGINE else {}
+        rt = breeze.runtime_settings(runtime)
+        if config.port is not None:
+            rt['port'] = config.port
+        base = (config.base_url or breeze.base_url(rt)).rstrip('/')
         start = time.monotonic()
         try:
+            discovery = requests.get(base + '/audio/voices', timeout=float(config.timeout))
+            discovery.raise_for_status()
+            voices = discovery.json()
+            voice = voices['default_voice']
+            model = next((row['model'] for row in voices.get('data', [])
+                          if row.get('id') == voice and row.get('model')), rt['model_alias'])
             response = requests.post(base + '/audio/speech', json={
-                'model': breeze.MODEL_ALIAS, 'voice': 'ryan', 'input': config.prompt or 'Ready.',
+                'model': model, 'voice': voice, 'input': config.prompt or 'Ready.',
                 'response_format': 'wav'}, timeout=float(config.timeout))
             response.raise_for_status()
             with wave.open(io.BytesIO(response.content)) as audio:
@@ -2776,7 +2788,7 @@ class TestCLI(_PathOverridesMixin):
                 duration = frames / audio.getframerate()
                 if frames <= 0 or not audio.readframes(1):
                     raise ValueError('empty audio')
-        except (requests.RequestException, wave.Error, EOFError, ValueError) as ex:
+        except (requests.RequestException, wave.Error, EOFError, ValueError, KeyError, TypeError) as ex:
             return _test_fail(config, base, str(ex))
         result = {'endpoint': config.name, 'ok': True, 'seconds': round(time.monotonic() - start, 3),
                   'audio_seconds': round(duration, 3), 'bytes': len(response.content)}
@@ -2825,15 +2837,16 @@ def _endpoint_protocol(config, name: str) -> str:
     could read different catalogs on the same machine and ``test`` would probe
     the wrong API surface for an endpoint it had resolved from the other one.
     """
+    return getattr(_catalog_endpoint(config, name), 'protocol', None) or 'chat'
+
+
+def _catalog_endpoint(config, name):
     try:
         from ..leasing import Catalog
         path = _catalog_path(config)
-        if not path.exists():
-            return 'chat'
-        ep = Catalog.load(path).endpoints.get(name)
-        return getattr(ep, 'protocol', None) or 'chat'
+        return Catalog.load(path).endpoints.get(name) if path.exists() else None
     except Exception:  # noqa: BLE001 - a diagnostic must not fail on lookup
-        return 'chat'
+        return None
 
 
 def _test_fail(config, base_url: str, reason: str) -> int:

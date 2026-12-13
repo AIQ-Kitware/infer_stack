@@ -20,7 +20,10 @@ def local_ai(tmp_path):
                                  f'TTS_BREEZE_MODEL_REVISION={BREEZE_MODEL_REF}\n'
                                  f'TTS_BREEZE_SOURCE_REVISION={BREEZE_SOURCE_REF}\n'
                                  'TTS_BREEZE_FAST=1\nTTS_BREEZE_GPUS=0,1\n'
-                                 'TTS_BREEZE_DTYPE=bf16\nTTS_BREEZE_LONGFORM_MAX_SECONDS=60\n')
+                                 'TTS_BREEZE_DTYPE=bf16\nTTS_BREEZE_LONGFORM_MAX_SECONDS=60\n'
+                                 'TTS_BREEZE_PORT=19283\nTTS_BIND_ADDRESS=127.0.0.2\n'
+                                 'TTS_BREEZE_MODEL_ALIAS=speech-custom\n'
+                                 'TTS_BREEZE_START_TIMEOUT=711\nTTS_BREEZE_GATEWAY_TIMEOUT=901\n')
     (service / 'service.toml').write_text('''
 [[models]]
 name = "breeze-tts2"
@@ -36,7 +39,7 @@ destination = "{HF_REPOS_ROOT}/BreezeBlue/Breeze-TTS-2"
     voices = service / 'voice-references'
     voices.mkdir()
     for name in ('ryan.wav', 'ryan.txt', 'custom.wav', 'custom.txt'):
-        (voices / name).touch()
+        (voices / name).write_bytes(b'reference fixture')
     return root, model, voices
 
 
@@ -49,7 +52,10 @@ def test_single_auto_uses_saved_paths_and_settings(local_ai):
     assert entry['protocol'] == 'speech' and entry['reclaim'] == 'stop'
     assert 'placement' not in entry
     assert entry['runtime'] == {'model_dir': str(model), 'voices_dir': str(voices),
-                                'fast': True, 'longform_max_seconds': 60}
+                                'fast': True, 'longform_max_seconds': 60,
+                                'bind_address': '127.0.0.2', 'port': 19283,
+                                'model_alias': 'speech-custom', 'start_timeout': 711,
+                                'gateway_timeout': 901}
     assert fragment['models']['breeze-tts2']['dtype'] == 'bfloat16'
     assert 'not-for-export' not in str(fragment)
 
@@ -66,7 +72,12 @@ def test_explicit_gpu_and_external_voices(local_ai, tmp_path):
 @pytest.mark.parametrize('setting,match', [
     ('TTS_BREEZE_MODEL_REVISION=wrong', 'revision'),
     ('TTS_BREEZE_SOURCE_REVISION=wrong', 'revision'),
-    ('TTS_BREEZE_PORT=1234', 'PORT'),
+    ('TTS_BREEZE_PORT=65536', 'runtime.port'),
+    ('TTS_BREEZE_PORT=garbage', 'PORT'),
+    ('TTS_BIND_ADDRESS=0.0.0.0', 'loopback'),
+    ('TTS_BREEZE_MODEL_ALIAS=invalid model', 'model_alias'),
+    ('TTS_BREEZE_GATEWAY_TIMEOUT=0', 'gateway_timeout'),
+    ('TTS_BREEZE_START_TIMEOUT=-1', 'start_timeout'),
     ('TTS_BREEZE_FAST=maybe', 'FAST'),
     ('TTS_BREEZE_LONGFORM_MAX_SECONDS=0', 'positive'),
 ])
@@ -113,7 +124,10 @@ def test_missing_voice_does_not_write(local_ai, tmp_path):
     root, _, voices = local_ai
     (voices / 'ryan.txt').unlink()
     path = tmp_path / 'catalog.yaml'
-    with pytest.raises(ValueError, match='ryan.txt'):
+    # An incomplete old default is fine when another usable reference exists.
+    register(build_fragment(root), path)
+    (voices / 'custom.txt').unlink()
+    with pytest.raises(ValueError, match='WAV/transcript'):
         register(build_fragment(root), path, apply=True)
     assert not path.exists()
 
@@ -156,3 +170,6 @@ def test_breeze_addition_keeps_running_qwen_allocation_and_render(local_ai):
     assert all(new.compose['services'][name] == config
                for name, config in old.compose['services'].items())
     assert new.litellm_config == old.litellm_config
+    assert new.compose['services'][breeze.GATEWAY]['ports'] == ['127.0.0.2:19283:8000']
+    assert new.compose['services'][breeze.GATEWAY]['environment']['BREEZE_GATEWAY_TIMEOUT'] == '901'
+    assert new.compose['services'][breeze.worker_name(speech)]['healthcheck']['start_period'] == '711s'

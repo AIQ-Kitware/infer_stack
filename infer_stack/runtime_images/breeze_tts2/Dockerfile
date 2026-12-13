@@ -58,6 +58,7 @@ PY
 ENV PYTHONPATH="/opt/breeze-tts:${PYTHONPATH}"
 
 COPY candidate_server.py /opt/local-ai/candidate_server.py
+COPY reference_voices.py /opt/local-ai/reference_voices.py
 COPY passage_planner.py /opt/local-ai/passage_planner.py
 COPY longform_speech.py /opt/local-ai/longform_speech.py
 COPY speech_jobs.py /opt/local-ai/speech_jobs.py

@@ -716,7 +716,8 @@ def render_compose(
 
     if breeze_workers:
         services[breeze.GATEWAY] = breeze.gateway_service(
-            breeze_workers, (state or {}).get('runtime') or default_state_paths()['runtime'])
+            breeze_workers, (state or {}).get('runtime') or default_state_paths()['runtime'],
+            breeze_deployments[0].spec['runtime'])
 
     if routes is None and dynamic_routes is None:
         routes, dynamic_routes = front_door_routes(

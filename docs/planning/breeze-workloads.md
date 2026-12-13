@@ -6,21 +6,64 @@ Use the same GPU lease authority for language models and Breeze TTS 2. The
 first migration retains the Local AI worker, long-form synthesis, asynchronous
 speech jobs and least-outstanding gateway. The GPU reservation belongs to each
 worker, not the CPU-only gateway. A Breeze endpoint alias represents one
-claimable replica; the speech client always uses `breeze-tts2` at
-`http://127.0.0.1:11441/v1`. LiteLLM remains the text-model front door. No chat
+claimable replica; the speech client uses the catalog runtime model alias and
+loopback URL (defaults: `breeze-tts2`, `http://127.0.0.1:11441/v1`).
+LiteLLM remains the text-model front door. No chat
 route is generated for a speech worker. Clients can continue to use their
 existing Breeze URL and voice names.
 
-## One-time migration
+## Independent migration (keep existing Qwen leases)
+
+From an Inferstack checkout, use the development-only importer:
+
+```sh
+uv run --with python-dotenv python -m dev.import_local_ai --local-ai /path/to/local-ai --dry-run
+uv run --with python-dotenv python -m dev.import_local_ai --local-ai /path/to/local-ai --apply
+# Stop the old Local AI Breeze service only, if running, before acquisition.
+uv run infer-stack acquire breeze-tts2 --timeout 1800 --env-file speech.env
+uv run infer-stack test breeze-tts2 --timeout 1800
+# Later, release only this lease:
+uv run infer-stack release --env-file speech.env
+```
+
+The importer reads the persisted root and service `.env` files and the TTS
+service TOML; only the selected Breeze settings enter the local catalog.
+It resolves model and voice directories, dtype, fast mode, long-form limit,
+`TTS_BIND_ADDRESS` (falling back to `LOCAL_AI_BIND_ADDRESS`), `TTS_BREEZE_PORT`,
+`TTS_BREEZE_MODEL_ALIAS`, `TTS_BREEZE_GATEWAY_TIMEOUT`, and
+`TTS_BREEZE_START_TIMEOUT`. They are not compiled into the package. The
+catalog runtime keys are `bind_address`, `port`, `model_alias`,
+`gateway_timeout`, and `start_timeout` (Docker healthcheck startup grace;
+`acquire --timeout` still controls the CLI readiness wait). The packaged
+source/model revisions and Torch/CUDA build recipe are independently pinned;
+the importer rejects a mismatch instead of substituting a different build.
+The speech API is unauthenticated and accepts IPv4 loopback binds only.
+
+The voice directory is mounted read-only. Discovery and startup synthesis
+use actual readable, nonempty WAV/transcript pairs. An incomplete reference
+is not advertised as a ready voice; an explicit request may supply `ref_text`.
+The previous default is preferred only if its pair is complete. The startup
+probe and `test` do not require any particular speaker. No voice recordings
+or transcripts enter the catalog. Model and source assets remain external.
+
+The imported endpoint has automatic GPU placement by default. The old
+`TTS_BREEZE_GPUS` pool topology is intentionally not imported for a single
+worker; `--gpu` is available for an explicit pin. The importer never acquires,
+releases, or changes an existing catalog entry. The normal acquire default is
+an infinite lease. Use `BREEZE_BASE_URL` and `BREEZE_MODEL` from the emitted
+lease env file instead of a fixed address or API model name. A live Qwen
+lease should remain untouched; if it occupies all eligible GPUs, admission
+must fail rather than displace it. This does not require workload switching.
+
+## Optional standing workload bundles
 
 1. Install the revised Inferstack package (the bundled recipe is included in
    its wheel). Use Local AI's `breeze.sh setup` if its pinned model bundle and
    authorized reference voices have not been provisioned yet. Do not run both
    systems' Breeze deployments concurrently. In Local AI run `./breeze.sh stop`
-   before handing the port and GPUs to Inferstack. The model directory is
-   typically `/data/services/hf-repos/BreezeBlue/Breeze-TTS-2`; use the actual
-   configured path. Use the existing `services/tts/voice-references` directory
-   and its Ryan WAV/transcript. Weights and voice data are never copied into
+   before handing the port and GPUs to Inferstack. Use the actual configured
+   model directory and the existing `services/tts/voice-references` directory
+   with at least one complete WAV/transcript pair. Weights and voice data are never copied into
    source control. Both directories are mounted read-only.
 2. Identify the existing Qwen endpoint (not the model key) with
    `infer-stack catalog endpoint list`. The selected Qwen must fit on one GPU.
@@ -35,7 +78,7 @@ existing Breeze URL and voice names.
 
 ```sh
 infer-stack catalog breeze \
-    --model-dir /data/services/hf-repos/BreezeBlue/Breeze-TTS-2 \
+    --model-dir /path/to/Breeze-TTS-2 \
     --voices-dir "$HOME/code/local-ai/services/tts/voice-references" \
     --qwen YOUR_EXISTING_QWEN_ENDPOINT --gpus 0,1 --pin-qwen --dry-run
 # Review; repeat without --dry-run. Omit --pin-qwen if already correctly pinned.
@@ -47,6 +90,8 @@ Qwen's placement even when starting from chat-only. A second registration with
 identical values is a no-op; differing existing Breeze or bundle definitions
 are rejected rather than overwritten. Use `catalog edit` to manage changes.
 Without `--qwen`, registration creates `tts-dual` and `tts-single` only.
+The bundle generator uses portable defaults; set the same runtime connection
+settings on every Breeze replica if you need a different speech URL or alias.
 
 ## Daily use
 

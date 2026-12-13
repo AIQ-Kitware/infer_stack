@@ -62,8 +62,10 @@ def _change(config, names):
             final = switch_workload(controller, owner, requests, plan,
                                     timeout=config.timeout, interval=config.interval)
             print(f'workload {config.slot}: ' + (', '.join(final.keep) or '(empty)'))
-            if any(req.engine == breeze.ENGINE for req in requests):
-                print(f'  speech: {breeze.BASE_URL} model={breeze.MODEL_ALIAS}')
+            speech = next((req for req in requests if req.engine == breeze.ENGINE), None)
+            if speech is not None:
+                rt = breeze.runtime_settings(speech.spec['runtime'])
+                print(f"  speech: {breeze.base_url(rt)} model={rt['model_alias']}")
         return 0
     except Exception as ex:
         print(f'workload switch failed: {ex}', file=sys.stderr)

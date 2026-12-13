@@ -23,6 +23,11 @@ from typing import Any
 
 import numpy as np
 
+if __package__:
+    from .reference_voices import default_voice as choose_default_voice, usable_voices
+else:
+    from reference_voices import default_voice as choose_default_voice, usable_voices
+
 
 BACKEND = os.environ.get("TTS_CANDIDATE_BACKEND", "").strip()
 MODEL_ALIAS = os.environ.get("TTS_MODEL_ALIAS", BACKEND).strip()
@@ -33,6 +38,7 @@ LANGUAGE = os.environ.get("TTS_LANGUAGE", "English")
 DTYPE_POLICY = os.environ.get("TTS_DTYPE", "auto").lower()
 SOURCE_REVISION = os.environ.get("TTS_SOURCE_REVISION", "unknown")
 MODEL_REVISION = os.environ.get("TTS_MODEL_REVISION", "unknown")
+MANAGED_BREEZE = BACKEND == "breeze-tts2" and os.environ.get("TTS_INFER_STACK_STARTUP_PROBE") == "1"
 INDEX_AUX_REVISIONS = {
     "facebook/w2v-bert-2.0": os.environ.get("TTS_INDEXTTS25_W2VBERT_REVISION", "unknown"),
     "amphion/MaskGCT": os.environ.get("TTS_INDEXTTS25_MASKGCT_REVISION", "unknown"),
@@ -42,6 +48,8 @@ INDEX_AUX_REVISIONS = {
 
 
 def get_available_voices() -> list[str]:
+    if MANAGED_BREEZE:
+        return usable_voices(VOICES_DIR)
     voices = set()
     if VOICES_DIR.is_dir():
         for p in VOICES_DIR.glob("*.wav"):
@@ -51,8 +59,14 @@ def get_available_voices() -> list[str]:
     return sorted(voices) if voices else ["ryan"]
 
 
+def default_voice_name() -> str:
+    return choose_default_voice(get_available_voices())
+
+
 def resolve_voice_files(voice_name: str) -> tuple[Path | None, str | None]:
     clean_name = voice_name.lower().strip()
+    if MANAGED_BREEZE and clean_name == "default":
+        clean_name = default_voice_name()
     if not clean_name or Path(clean_name).name != clean_name or clean_name in {".", ".."}:
         raise ValueError("voice must be a reference name, not a path")
     wav_path: Path | None = None
@@ -71,7 +85,7 @@ def resolve_voice_files(voice_name: str) -> tuple[Path | None, str | None]:
                     pass
 
     # Fallback to default ryan.wav if not in voice-references
-    if wav_path is None and clean_name in {"ryan", "default"} and REFERENCE_WAV.is_file():
+    if not MANAGED_BREEZE and wav_path is None and clean_name in {"ryan", "default"} and REFERENCE_WAV.is_file():
         wav_path = REFERENCE_WAV
         cand_txt = REFERENCE_WAV.with_suffix(".txt")
         if cand_txt.is_file():
@@ -93,14 +107,14 @@ def model_discovery_payload() -> dict[str, Any]:
             "created": int(RUNTIME.loaded_at) if RUNTIME else int(time.time()),
             "owned_by": "local-ai",
             "speakers": voices,
-            "default_voice": "ryan" if "ryan" in voices else voices[0],
+            "default_voice": choose_default_voice(voices),
         }],
     }
 
 
 def voice_discovery_payload() -> dict[str, Any]:
     voices = get_available_voices()
-    default_v = "ryan" if "ryan" in voices else voices[0]
+    default_v = choose_default_voice(voices)
     return {
         "object": "list",
         "default_voice": default_v,
@@ -387,7 +401,7 @@ class Runtime:
         if requested_model not in {MODEL_ALIAS, BACKEND}:
             raise ValueError(f"model {requested_model!r} is not served here; use {MODEL_ALIAS!r}")
 
-        voice = str(body.get("voice", "ryan")).lower()
+        voice = str(body["voice"] if "voice" in body else (default_voice_name() if MANAGED_BREEZE else "ryan")).lower()
         wav_path, ref_text_from_file = resolve_voice_files(voice)
         if wav_path is None:
             available = get_available_voices()
@@ -732,7 +746,7 @@ def provision_indextts25() -> None:
 
 
 def main() -> None:
-    global RUNTIME, JOB_QUEUE
+    global RUNTIME, JOB_QUEUE, REFERENCE_WAV
     parser = argparse.ArgumentParser()
     parser.add_argument("--provision-only", action="store_true")
     args = parser.parse_args()
@@ -743,13 +757,18 @@ def main() -> None:
         provision_indextts25()
         return
 
+    if MANAGED_BREEZE:
+        try:
+            REFERENCE_WAV = VOICES_DIR / f"{default_voice_name()}.wav"
+        except ValueError as ex:
+            raise SystemExit(str(ex)) from ex
     if not REFERENCE_WAV.is_file():
         raise SystemExit(f"reference WAV is missing: {REFERENCE_WAV}")
     RUNTIME = Runtime()
     if os.environ.get('TTS_INFER_STACK_STARTUP_PROBE') == '1':
         if RUNTIME.device != 'cuda':
             raise RuntimeError('managed Breeze worker requires a visible CUDA GPU')
-        audio = RUNTIME.synthesize({'input': 'Ready.', 'voice': 'ryan', 'response_format': 'wav'})
+        audio = RUNTIME.synthesize({'input': 'Ready.', 'voice': default_voice_name(), 'response_format': 'wav'})
         with wave.open(io.BytesIO(audio), 'rb') as probe:
             if not probe.getnframes():
                 raise RuntimeError('managed Breeze startup probe produced empty audio')

@@ -13,13 +13,14 @@ The default checkout is ../local-ai; --local-ai and --voices-dir override it.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 import tomllib
 from pathlib import Path
 
 
-MODEL_ALIAS = 'breeze-tts2'
+from infer_stack.runtime_images.breeze_settings import MODEL_ALIAS, DEFAULTS, base_url, settings_errors
 
 
 def _effective_settings(root: Path, service: Path, manifest: dict) -> dict:
@@ -90,11 +91,9 @@ def build_fragment(local_ai: Path, *, endpoint: str = MODEL_ALIAS,
     if revision != BREEZE_MODEL_REF or setting('TTS_BREEZE_SOURCE_REVISION') != BREEZE_SOURCE_REF:
         raise ValueError('Local AI uses a different Breeze model or source revision; '
                          'the bundled Inferstack recipe must match before importing')
-    # These settings are fixed in the first Inferstack engine. Refuse drift
-    # rather than silently advertise a different model or API than Local AI.
+    # Build inputs belong to the versioned image, not the local endpoint.
+    # Refuse a different image recipe rather than silently substitute it.
     fixed = {
-        'TTS_BREEZE_PORT': '11441', 'TTS_BREEZE_MODEL_ALIAS': MODEL_ALIAS,
-        'TTS_BREEZE_GATEWAY_TIMEOUT': '1800',
         'TTS_EXPERIMENT_TORCH_VERSION': '2.7.1',
         'TTS_EXPERIMENT_TORCHAUDIO_VERSION': '2.7.1',
         'TTS_EXPERIMENT_TORCHVISION_VERSION': '0.22.1',
@@ -112,9 +111,26 @@ def build_fragment(local_ai: Path, *, endpoint: str = MODEL_ALIAS,
     fast = setting('TTS_BREEZE_FAST', '0')
     if fast not in ('0', '1'):
         raise ValueError('TTS_BREEZE_FAST must be 0 or 1')
-    seconds = int(setting('TTS_BREEZE_LONGFORM_MAX_SECONDS', '45'))
-    if seconds <= 0:
-        raise ValueError('TTS_BREEZE_LONGFORM_MAX_SECONDS must be positive')
+    def integer_setting(key, default):
+        try:
+            return int(setting(key, str(default)))
+        except ValueError as ex:
+            raise ValueError(f'{key} must be an integer') from ex
+
+    runtime = {
+        'model_dir': _absolute_dir(model_field('destination'), 'model.destination'),
+        'voices_dir': str((voices_dir or service / 'voice-references').expanduser().resolve()),
+        'fast': fast == '1',
+        'longform_max_seconds': integer_setting('TTS_BREEZE_LONGFORM_MAX_SECONDS', DEFAULTS['longform_max_seconds']),
+        'bind_address': setting('TTS_BIND_ADDRESS', setting('LOCAL_AI_BIND_ADDRESS', DEFAULTS['bind_address'])),
+        'port': integer_setting('TTS_BREEZE_PORT', DEFAULTS['port']),
+        'model_alias': setting('TTS_BREEZE_MODEL_ALIAS', MODEL_ALIAS),
+        'gateway_timeout': integer_setting('TTS_BREEZE_GATEWAY_TIMEOUT', DEFAULTS['gateway_timeout']),
+        'start_timeout': integer_setting('TTS_BREEZE_START_TIMEOUT', DEFAULTS['start_timeout']),
+    }
+    problems = settings_errors(runtime)
+    if problems:
+        raise ValueError('; '.join(problems))
     if not re.fullmatch(r'[A-Za-z0-9._-]+', endpoint):
         raise ValueError('Endpoint name must contain only letters, numbers, dots, underscores or hyphens')
     if gpu is not None and (type(gpu) is not int or gpu < 0):
@@ -122,11 +138,7 @@ def build_fragment(local_ai: Path, *, endpoint: str = MODEL_ALIAS,
 
     entry = {
         'engine': 'breeze', 'model': MODEL_ALIAS, 'protocol': 'speech', 'reclaim': 'stop',
-        'runtime': {
-            'model_dir': _absolute_dir(model_field('destination'), 'model.destination'),
-            'voices_dir': str((voices_dir or service / 'voice-references').expanduser().resolve()),
-            'fast': fast == '1', 'longform_max_seconds': seconds,
-        },
+        'runtime': runtime,
     }
     # Do not import TTS_BREEZE_GPUS: that was a pool topology, not a single
     # lease. Default placement deliberately finds a free GPU next to Qwen.
@@ -151,7 +163,7 @@ def register(fragment: dict, path: Path, *, apply: bool = False) -> list[str]:
     if endpoint in existing['bundles']:
         raise ValueError(f'Bundle {endpoint!r} would shadow the endpoint; choose --endpoint')
     updated, added = merge_catalog_fragment(existing, fragment)
-    # Catch absent/mismatched weights and missing default voice BEFORE writing.
+    # Catch absent/mismatched weights and missing usable reference pairs BEFORE writing.
     request, = Catalog.from_dict(updated).resolve_requests([endpoint])
     breeze.check_assets(request)
     if apply and added:
@@ -177,7 +189,8 @@ def main(argv=None):
 
         fragment = build_fragment(args.local_ai, endpoint=args.endpoint,
                                   voices_dir=args.voices_dir, gpu=args.gpu)
-        path = (args.catalog or config_root() / 'catalog.yaml').expanduser().resolve()
+        path = Path(args.catalog or os.environ.get('INFER_STACK_CATALOG', '').strip()
+                    or config_root() / 'catalog.yaml').expanduser().resolve()
         added = register(fragment, path, apply=args.apply)
     except (OSError, ValueError, KeyError, ImportError) as ex:
         parser.exit(2, f'import_local_ai: {ex}\n')
@@ -185,7 +198,8 @@ def main(argv=None):
     print(yaml.safe_dump(fragment, sort_keys=False), end='')
     action = ('registered' if added else 'already registered') if args.apply else 'preview (no write)'
     print(f'{action}: {path}', file=sys.stderr)
-    print('One Breeze replica; loopback speech API http://127.0.0.1:11441/v1; '
+    runtime = fragment['endpoints'][args.endpoint]['runtime']
+    print(f'One Breeze replica; loopback speech API {base_url(runtime)}; '
           'no lease or service changed.', file=sys.stderr)
     return 0
 
