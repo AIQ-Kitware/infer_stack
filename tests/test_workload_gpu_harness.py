@@ -209,3 +209,27 @@ def test_stop_matches_exact_report(tmp_path):
     assert not matches_benchmark(cmd, tmp_path / 'different')
     assert not matches_benchmark(cmd[:2] + ['catalog', 'run'] + cmd[4:], tmp_path)
     assert not matches_benchmark(cmd[:-1], tmp_path)
+
+
+def test_refinement_is_matched_and_keeps_explicit_pins():
+    from dev.e2e_tests.qwen_performance import performance_suite, REFINE_CONTEXTS
+    args = SimpleNamespace(qwen=['first', 'second', 'both'], contexts=REFINE_CONTEXTS,
+                           generation_tokens=512, repeats=1, timeout=1800)
+    pins = {'first': [4], 'second': [7], 'both': [7, 4]}
+    endpoints = {name: {'model': 'same', 'runtime': {'image': 'same',
+                 'command': ['--ctx-size', '{max_model_len}', '--fit', 'on']}}
+                 for name in args.qwen}
+    suite = performance_suite(args, pins, endpoints, screening=True, screen_stage='refine')
+    assert suite['name'] == 'qwen-speed-context-refine'
+    assert suite['workload']['contexts'] == [8192, 28672, 57344]
+    cases = suite['endpoints']
+    assert len(cases) == 5
+    a, b, auto, single, long = [c['set'] for c in cases]
+    k, v = 'runtime.env.LLAMA_ARG_CACHE_TYPE_K', 'runtime.env.LLAMA_ARG_CACHE_TYPE_V'
+    ratio = 'runtime.env.LLAMA_ARG_TENSOR_SPLIT'
+    assert a == {**b, k: 'f16', v: 'f16'}
+    assert a == {**auto, ratio: '2,1'}
+    assert single['placement.gpu_indices'] == [7]
+    assert long == {**a, 'runtime.max_model_len': 196608}
+    assert all(c['set']['runtime.env.LLAMA_ARG_SPLIT_MODE'] == 'layer' for c in cases)
+    assert suite['execution']['timeout'] == 180

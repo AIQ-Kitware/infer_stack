@@ -8,6 +8,7 @@ from __future__ import annotations
 SPEED_CONTEXTS = '8192,28672,57344,114688,184320,237568'
 SPEED_GENERATION_TOKENS = 512
 SCREEN_CONTEXTS = '8192,28672'
+REFINE_CONTEXTS = '8192,28672,57344'
 SCREEN_BUDGET_SECONDS = 900
 
 
@@ -35,7 +36,7 @@ def _tensor_command(command):
     return cmd
 
 
-def performance_suite(args, expected, endpoints, *, screening=False):
+def performance_suite(args, expected, endpoints, *, screening=False, screen_stage='initial'):
     """Return a normal benchmark suite; pins are explicit, not inherited.
 
     Compare the existing model at common prompt lengths, including long input
@@ -74,7 +75,17 @@ def performance_suite(args, expected, endpoints, *, screening=False):
             changes['runtime.env.LLAMA_ARG_N_GPU_LAYERS'] = 'all'
         return {'profile': name, 'set': changes}
 
-    if screening:
+    favor_second = '1,2' if expected[dual][1] == expected[q1][0] else '2,1'
+    if screening and screen_stage == 'refine':
+        # Isolate cache precision at the promising asymmetric split, then
+        # isolate placement at F16. Recheck the noisy single-GPU baseline
+        # and sample higher capacity only after the matched comparisons.
+        cases = [entry(dual, 131072, cache='f16', ratio=favor_second),
+                 entry(dual, 131072, ratio=favor_second),
+                 entry(dual, 131072, cache='f16'),
+                 entry(q1, 131072),
+                 entry(dual, 196608, cache='f16', ratio=favor_second)]
+    elif screening:
         # Spend the first few model loads on the actual open questions. The
         # first GPU's 128 Ki baseline is already available from the full study.
         # Keep the matched layer/tensor pair adjacent; try the more speculative
@@ -82,7 +93,7 @@ def performance_suite(args, expected, endpoints, *, screening=False):
         cases = [entry(q1, 131072), entry(dual, 131072), entry(dual, 196608),
                  entry(dual, 65536, cache='f16'),
                  entry(dual, 65536, split='tensor', cache='f16', tensor=True),
-                 entry(dual, 131072, ratio='1,2' if expected[dual][1] == expected[q1][0] else '2,1')]
+                 entry(dual, 131072, ratio=favor_second)]
     else:
         cases = []
         for name in (q0, q1):
@@ -103,7 +114,8 @@ def performance_suite(args, expected, endpoints, *, screening=False):
         cases.append(entry(dual, 65536, split='tensor', cache='f16', tensor=True))
     return {
         'schema': 'infer-stack-benchmark-suite/1',
-        'name': 'qwen-speed-context-screen' if screening else 'qwen-speed-context-study',
+        'name': ('qwen-speed-context-refine' if screen_stage == 'refine' else 'qwen-speed-context-screen')
+                if screening else 'qwen-speed-context-study',
         'endpoints': cases,
         'workload': {
             'contexts': [int(x.strip()) for x in args.contexts.split(',')],

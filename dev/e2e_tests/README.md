@@ -279,3 +279,11 @@ identifies the benchmark by its exact results/archive arguments and workload
 parent, signals only that child, and waits for the wrapper to finish cleanup
 and restoration. It does not release arbitrary leases or interrupt a new
 campaign. The old harness may report failure on intentional cancellation.
+
+After the initial screen, use `--performance-screen --screen-stage refine`
+for five matched layer-split configurations: asymmetric 128 Ki F16 and Q8,
+automatic 128 Ki F16, the second GPU's 128 Ki Q8 control, and asymmetric
+192 Ki F16. The default input lengths are 8,192, 28,672 and 57,344 tokens.
+It uses the same time budget and evidence/restoration path. This samples
+configured capacity; a separate near-full-context test is still needed for
+finalists. The summary counts completed native case IDs, not just profiles.

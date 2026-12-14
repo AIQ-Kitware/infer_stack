@@ -306,7 +306,7 @@ class Harness:
             # Construct/validate before releasing the standing workload.
             catalog = Path(self.cli('catalog', 'path', capture=True).strip())
             suite = performance_suite(self.args, self.expected, yaml.safe_load(catalog.read_text())['endpoints'],
-                                      screening=screening)
+                                      screening=screening, screen_stage=getattr(self.args, 'screen_stage', 'initial'))
             suite_path = self.root / 'performance-suite.yaml'
             suite_path.write_text(yaml.safe_dump(suite, sort_keys=False))
             plan = json.loads(self.cli('benchmark', 'run', '--suite', suite_path, '--plan-only', capture=True))
@@ -344,6 +344,7 @@ class Harness:
         rows = [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
         names = {entry['profile'] for entry in suite['endpoints']} if suite_path is not None else set(self.args.qwen)
         successful = set()
+        successful_cases = set()
         for r in rows:
             if r.get('kind') != 'trial' or r.get('status') != 'ok':
                 continue
@@ -352,13 +353,21 @@ class Harness:
             require(sorted(r.get('assigned_gpu_indices') or []) == sorted(self.expected[name]),
                     f'{name}: benchmark placement mismatch')
             successful.add(name)
+            if r.get('case_id'):
+                successful_cases.add(r['case_id'])
         require(successful, 'benchmark has no successful trials')
         require((self.root / 'benchmark.zip').is_file(), 'native benchmark archive missing')
         self.report['benchmark_profiles_measured'] = sorted(successful)
         if screening:
+            planned_cases = {case['case_id'] for case in plan['cases']}
+            completed_cases = {row['case_id'] for row in rows if row.get('kind') == 'case'
+                               and row.get('status') == 'ok' and row.get('case_id') in successful_cases}
+            self.report['benchmark_cases_planned'] = len(planned_cases)
+            self.report['benchmark_cases_completed'] = len(planned_cases & completed_cases)
             # A timed screen or unsupported experimental variant can still be
             # valuable. Report partial coverage explicitly, never call it a pass.
-            self.report['benchmark'] = 'partial' if budget_reached or exit_code or successful != names else 'passed'
+            self.report['benchmark'] = 'partial' if (budget_reached or exit_code or successful != names
+                         or not planned_cases <= completed_cases) else 'passed'
         else:
             require(exit_code == 0, f'benchmark failed (exit {exit_code})')
             require(successful == names, 'benchmark has profiles without successful trials')
@@ -450,7 +459,7 @@ def main():
     from infer_stack._terminal import print_artifact_path
     from infer_stack.paths import data_root
     import yaml
-    from .qwen_performance import (SCREEN_BUDGET_SECONDS, SCREEN_CONTEXTS,
+    from .qwen_performance import (REFINE_CONTEXTS, SCREEN_BUDGET_SECONDS, SCREEN_CONTEXTS,
                                   SPEED_CONTEXTS, SPEED_GENERATION_TOKENS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--slot', required=True, help='Standing slot the test may temporarily replace and restore')
@@ -464,6 +473,8 @@ def main():
                              help='Skip smoke tests; compare the full context/cache/split matrix')
     performance.add_argument('--performance-screen', action='store_true',
                              help='Sample six priority variants within a measurement time budget')
+    parser.add_argument('--screen-stage', choices=('initial', 'refine'), default='initial',
+                        help='Initial screen or matched cache/placement refinement')
     parser.add_argument('--screen-budget', type=float, default=SCREEN_BUDGET_SECONDS,
                         help='Screening measurement seconds, excluding cleanup/restoration (default: 900)')
     parser.add_argument('--timeout', type=float, default=1800)
@@ -473,8 +484,13 @@ def main():
     parser.add_argument('--repeats', type=int, default=None)
     args = parser.parse_args()
     performance_mode = args.performance_sweep or args.performance_screen
+    if args.screen_stage != 'initial' and not args.performance_screen:
+        parser.error('--screen-stage refine requires --performance-screen')
     if args.contexts is None:
-        args.contexts = SCREEN_CONTEXTS if args.performance_screen else (SPEED_CONTEXTS if args.performance_sweep else '2048,16384')
+        if args.performance_screen:
+            args.contexts = REFINE_CONTEXTS if args.screen_stage == 'refine' else SCREEN_CONTEXTS
+        else:
+            args.contexts = SPEED_CONTEXTS if args.performance_sweep else '2048,16384'
     if args.generation_tokens is None:
         args.generation_tokens = SPEED_GENERATION_TOKENS if performance_mode else 128
     if args.repeats is None:
