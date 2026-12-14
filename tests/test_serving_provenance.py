@@ -55,6 +55,21 @@ def test_alias_and_placement_are_not_model_identity():
     assert provenance(data) == before
 
 
+def test_configured_kv_cache_precision_distinguishes_same_model():
+    data = source()
+    runtime = data['endpoints']['local']['runtime']
+    assert provenance(data)['configured']['kv_cache_dtype'] is None
+    runtime['extra_args'] = ['--kv-cache-dtype=auto']
+    baseline = provenance(data)
+    runtime['extra_args'] = ['--kv-cache-dtype', 'fp8_e4m3']
+    alternate = provenance(data)
+    for field in ('model_ref', 'revision'):
+        assert baseline['payload'][field] == alternate['payload'][field]
+    assert baseline['configured']['kv_cache_dtype'] == 'auto'
+    assert alternate['configured']['kv_cache_dtype'] == 'fp8_e4m3'
+    assert baseline['digest'] != alternate['digest']
+
+
 @pytest.mark.parametrize('change', ['tag', 'branch', 'command', 'mounts', 'override', 'external'])
 def test_unpinned_or_unattested_inputs_remain_uncertain(change):
     data = source()

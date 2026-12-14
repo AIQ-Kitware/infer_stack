@@ -1206,3 +1206,16 @@ compare lengthy generation, waiting for the first output, and reuse of a
 conversation prefix using the same observations. No collection or ledger
 format changes were needed. The benchmark suite passed 14 tests, and
 both captured summaries rendered together with the revised dashboard.
+
+## 2026-12-14 18:10:20 -0500
+
+Codex, GPT-6, exact weights/config variant undetermined. The request was to
+make a configured serving difference queryable alongside the identity digest
+used by evaluation tools. I extended the existing catalog and lease projection
+with the explicit vLLM KV-cache dtype. The projection is an allowlist whose
+values come from the same launch arguments already hashed by runtime_digest.
+Including it in the v1 identity payload would unnecessarily invalidate
+existing measurements. The descriptor still describes the assigned launch
+configuration. An engine observation would need a different evidence source.
+The CLI provenance suite passed for the null backend, including both lease
+cleanup and the distinction between two settings of the same model artifact.
