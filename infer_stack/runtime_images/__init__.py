@@ -12,12 +12,17 @@ from typing import Callable
 MAYA_REF = '27daec5e608aa59dab45184e82a1f0611ea7c1aa'
 MAYA_IMAGE = f'local/infer-stack-maya-inkling-mini:{MAYA_REF[:12]}-cuda128-sm86-r2'
 
+BREEZE_SOURCE_REF = 'daa6cb2efe5471f09369229f322d20bb956cb3c3'
+BREEZE_MODEL_REF = '4ac47e7f95520cb6999c9143cc405c7f17b85a20'
+BREEZE_IMAGE = f'local/infer-stack-breeze-tts2:{BREEZE_SOURCE_REF[:12]}-cu126-r2'
+
 IMAGE_RECIPES = {
+    BREEZE_IMAGE: Path(__file__).resolve().parent / 'breeze_tts2',
     MAYA_IMAGE: Path(__file__).resolve().parent / 'maya_inkling',
 }
 
 # Stable recipe names are separate from versioned Docker tags.
-RECIPE_NAMES = {'maya-inkling-mini': MAYA_IMAGE}
+RECIPE_NAMES = {'maya-inkling-mini': MAYA_IMAGE, 'breeze-tts2': BREEZE_IMAGE}
 
 
 class RuntimeImageError(RuntimeError):

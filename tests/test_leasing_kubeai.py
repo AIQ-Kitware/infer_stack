@@ -1102,6 +1102,28 @@ def make_cluster_gateway_backend(tmp_path):
     return be, kubectl
 
 
+def test_config_apply_in_cluster_gateway_image(tmp_path):
+    from copy import deepcopy
+
+    be, kubectl = make_cluster_gateway_backend(tmp_path)
+    ledger = Ledger(SqliteStore(str(tmp_path / 'ledger.db')))
+    ctl = Controller(ledger, be)
+    out = ctl.acquire('alice', [_req('tiny')], wait=False)
+    previous = deepcopy(kubectl.applied)
+    old_key = be.front_door().master_key()
+    # Resolve a different image on a new controller, retaining the fake cluster.
+    be.gateway.images = {**be.gateway.images, 'litellm': 'litellm:upgrade'}
+    later = Controller(ledger, be)
+    rec = later.apply_gateway_settings(force=True)
+    assert rec is not None and not rec.publication_pending
+    assert kubectl.applied == previous
+    assert ledger.get_lease(out.lease.id).state == LeaseState.ACTIVE
+    template = kubectl.gateway_objects['Deployment']['spec']['template']
+    assert template['spec']['containers'][0]['image'] == 'litellm:upgrade'
+    assert be.front_door().master_key() == old_key
+    assert later.config_status()['effective_image'] == 'litellm:upgrade'
+
+
 def test_the_in_cluster_gateway_routes_by_cluster_dns(tmp_path):
     be, kubectl = make_cluster_gateway_backend(tmp_path)
     dep = vllm('grp-a', served='tiny')
@@ -1278,3 +1300,30 @@ def test_e2e_long_dynamic_model_name_matches_render_and_gateway(tmp_path):
     assert {m['metadata']['name'] for m in docs} == expected
     routes = json.loads((be.gateway.state_dir / 'litellm_routes.json').read_text())
     assert {r['litellm_params']['model'] for r in routes} == {'openai/' + n for n in expected}
+
+
+def test_config_apply_in_cluster_gateway_transport(tmp_path):
+    from copy import deepcopy
+    from infer_stack.leasing.gateway import ANTHROPIC_CHAT_ENV
+
+    be, kubectl = make_cluster_gateway_backend(tmp_path)
+    ledger = Ledger(SqliteStore(str(tmp_path / 'ledger.db')))
+    ctl = Controller(ledger, be)
+    out = ctl.acquire('alice', [_req('tiny')], wait=False)
+    old_models = deepcopy(kubectl.applied)
+    old_key = be.front_door().master_key()
+    old_image = be.gateway.images['litellm']
+    for transport in ('chat-completions', 'auto'):
+        be.gateway.anthropic_transport = transport
+        later = Controller(ledger, be)
+        rec = later.apply_gateway_settings(force=True)
+        assert rec is not None and not rec.publication_pending
+        assert kubectl.applied == old_models
+        assert ledger.get_lease(out.lease.id).state == LeaseState.ACTIVE
+        container = kubectl.gateway_objects['Deployment']['spec']['template']['spec']['containers'][0]
+        assert container['image'] == old_image
+        env = {item['name']: item['value'] for item in container.get('env', [])}
+        assert env.get(ANTHROPIC_CHAT_ENV) == ('true' if transport != 'auto' else None)
+        assert be.front_door().master_key() == old_key
+        assert later.config_status()['effective_anthropic_transport'] == transport
+        assert later.apply_gateway_settings() is None

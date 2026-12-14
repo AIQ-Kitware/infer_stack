@@ -36,6 +36,10 @@ def validate_source(source: dict) -> Catalog:
                     raise ValueError
         catalog = Catalog.from_dict(source)
         for endpoint in catalog.endpoints.values():
+            # Breeze uses local host paths and a loopback speech pool; remote
+            # descriptors and approval policy do not yet cover that surface.
+            if endpoint.engine == 'breeze':
+                raise ValueError('Breeze is local Compose-only')
             catalog.resolve_endpoint(endpoint.name)
             if endpoint.external is not None:
                 parts = urlsplit(endpoint.external.api_base)

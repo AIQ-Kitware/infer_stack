@@ -195,6 +195,7 @@ class ControlService:
         return {'catalog_revision': self.catalog_revisions.active(),
                 'leases': [{'id': le.id, 'owner': le.owner, 'state': le.state,
                             'endpoints': le.endpoints, 'deployment_ids': le.deployment_ids,
+                            'created_at': le.created_at, 'heartbeat_at': le.heartbeat_at,
                             'expires_at': le.expires_at} for le in leases],
                 'deployments': [{'id': g.id, 'engine': g.engine, 'state': g.state,
                                  'demand': g.demand, 'endpoints': sorted(g.served),

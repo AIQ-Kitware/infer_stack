@@ -1,0 +1,22 @@
+# First measure the unmodified prompt, then add one behavioral instruction.
+# The replay runner preserves the remaining messages, tools, and output cap.
+variants:
+  baseline: {}
+  act_when_ready:
+    system_append: >-
+      When enough information is available to take the next useful action,
+      take it. Do not repeatedly re-derive established facts, re-litigate a
+      settled decision, or announce an intended tool call instead of making it.
+      Deliberate further when a genuinely unresolved question requires it.
+
+# Other experiments, to be tailored to an inspected request:
+#  remove_competing_tool_instruction:
+#    system_replacements:
+#      - find: "An exact sentence copied from the captured system prompt."
+#        replace: ""
+#  only_core_tools:
+#    tools_keep: [read, bash, edit, write]
+#  no_tools:
+#    tools_keep: []
+# Tool subsets are accepted only before tool history and without forced tool
+# choice. Literal replacements must match exactly once in system/developer text.

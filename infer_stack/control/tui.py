@@ -50,7 +50,7 @@ class RemoteApp(App):
 
     def on_mount(self):
         columns = {'catalog': ('Alias', 'Protocol'),
-                   'leases': ('ID', 'Owner', 'State', 'Endpoints'),
+                   'leases': ('ID', 'Owner', 'State', 'Created (UTC)', 'Endpoints'),
                    'deployments': ('ID', 'Engine', 'Demand', 'Desired', 'Observed', 'Endpoints'),
                    'operations': ('ID', 'State', 'Result / error'),
                    'nodes': ('Node', 'Ready', 'Scheduling', 'GPUs', 'Requested', 'Min GiB', 'Pool'),
@@ -78,6 +78,8 @@ class RemoteApp(App):
         self.query_one('#message', Static).update(value)
 
     def _paint(self, snapshot, catalog, usage, nodes=None):
+        from ..cli.commands_leasing import _lease_created
+
         identity = snapshot.get('identity', {})
         if not self.snapshot and identity.get('max_ttl_seconds') is not None:
             self.query_one('#ttl', Input).value = f"{min(7200, identity['max_ttl_seconds']):g}s"
@@ -89,7 +91,12 @@ class RemoteApp(App):
             self.query_one('#reconcile', Button).disabled = role not in {'operator', 'catalog-admin'}
         rows = {
             'catalog': [(row['alias'], row['protocol']) for row in catalog],
-            'leases': [(row['id'], row['owner'], row['state'], ', '.join(row['endpoints'])) for row in snapshot['leases']],
+            'leases': [
+                (row['id'], row['owner'], row['state'],
+                 _lease_created(created) if (created := row.get('created_at')) is not None else '-',
+                 ', '.join(row['endpoints']))
+                for row in snapshot['leases']
+            ],
             'deployments': [(row['id'], row['engine'], str(row['demand']), row['state'], (row.get('lifecycle') or {}).get('phase', 'unknown'), ', '.join(row['endpoints'])) for row in snapshot['deployments']],
             'operations': [(row['id'], row['state'], str(row['error'] or row['result'] or '')) for row in snapshot['operations']],
             'nodes': [(row['name'], str(row['ready']), 'yes' if row['schedulable'] else 'cordoned', str(row['gpu_count']),

@@ -242,20 +242,23 @@ def coverage(keys, rows, identities, acquisitions):
         times = [r['acquire_seconds'] for r in acquired if number(r.get('acquire_seconds'))]
         limits = sorted({r['configured_context'] for r in acquired if number(r.get('configured_context'))})
         name = marker(i, endpoint_label(key, keys, identities), key)
-        body.append([name, esc(', '.join(context(x) for x in limits) or '—'),
+        engine = next((r['engine'] for r in subset if r.get('engine')), '—')
+        body.append([name, esc(engine), esc(', '.join(context(x) for x in limits) or '—'),
                      esc(context(max(measured)) if measured else '—'),
                      esc(f"{sum(r['ok'] for r in subset)}/{sum(r['total'] for r in subset)}"),
                      esc(seconds(statistics.median(times)) if times else '—'),
                      esc(fmt(max(peak) / 1024, 2) if peak else '—')])
-    return table(('Configuration', 'Configured window', 'Largest successful target', 'Successful / recorded trials', 'Ready time (s)', 'Peak GPU (GiB)'), body, klass='scorecard')
+    return table(('Configuration', 'Engine', 'Configured window', 'Largest successful target', 'Successful / recorded trials', 'Ready time (s)', 'Peak GPU (GiB)'), body, klass='scorecard')
 
 
 def scorecard(keys, rows, identities, target):
     idx = lookup(rows)
     body = []
     specs = [('fresh', 'stream_tps', fmt), ('fresh', 'ttft_s', seconds),
+             ('fresh', 'elapsed_s', seconds),
              ('exact-prefix', 'ttft_s', seconds), ('exact-prefix', 'e2e_tps', fmt),
-             ('extended-prefix', 'ttft_s', seconds), ('extended-prefix', 'stream_tps', fmt),
+             ('extended-prefix', 'ttft_s', seconds), ('extended-prefix', 'elapsed_s', seconds),
+             ('extended-prefix', 'stream_tps', fmt),
              ('extended-prefix', 'e2e_tps', fmt), ('extended-prefix', 'cache_percent', fmt)]
     for i, key in enumerate(keys):
         cells = [marker(i, endpoint_label(key, keys, identities), key)]
@@ -273,14 +276,16 @@ def scorecard(keys, rows, identities, target):
             cells.append(cell)
         body.append(cells)
     return (f'<h3>{esc(context(target))} target tokens</h3>' + table(
-        ('Configuration', 'Fresh stream (t/s)', 'Fresh TTFT (s)', 'Exact TTFT (s)', 'Exact e2e (t/s)',
-         'Extended TTFT (s)', 'Extended stream (t/s)', 'Extended e2e (t/s)', 'Extended reported cache (%)'), body, klass='scorecard'))
+        ('Configuration', 'Fresh stream (t/s)', 'Fresh TTFT (s)', 'Fresh elapsed (s)',
+         'Exact TTFT (s)', 'Exact e2e (t/s)', 'Extended TTFT (s)', 'Extended elapsed (s)',
+         'Extended stream (t/s)', 'Extended e2e (t/s)', 'Extended reported cache (%)'), body, klass='scorecard'))
 
 
 def highlights(keys, rows, identities, target):
     """Metric-specific leaders, never an overall winner or a quality ranking."""
     idx = lookup(rows)
     specs = [('Fresh stream', 'fresh', 'stream_tps', max, 't/s', fmt),
+             ('Extended-prefix stream', 'extended-prefix', 'stream_tps', max, 't/s', fmt),
              ('Extended-prefix end-to-end', 'extended-prefix', 'e2e_tps', max, 't/s', fmt),
              ('Extended-prefix first output', 'extended-prefix', 'ttft_s', min, 's', seconds)]
     items = []
@@ -313,23 +318,35 @@ def dashboard_html(rows, identities, acquisitions):
         if targets:
             out.append(highlights(keys, subset, identities, targets[-1]))
         out.append('<h3>Configuration coverage</h3>' + coverage(keys, subset, identities, acquisitions))
-        out.append('<h3 class="section-label">Performance at the largest target contexts</h3><p class="muted">Compare the same target and workload phase. Missing or unsuccessful measurements are not ranked or replaced with zero. Hover over cells for actual prompt/output counts.</p>')
-        for target in targets[-2:]:
-            out.append(scorecard(keys, subset, identities, target))
-        out.append('<h3 class="section-label">Performance across context lengths</h3><div class="legend">')
+        out.append('<h3 class="section-label">Performance by prompt size</h3>'
+                   '<p class="muted">Hover over a result for actual prompt and output counts.</p>')
+        out.extend(scorecard(keys, subset, identities, target) for target in targets[-2:])
+        if len(targets) > 2:
+            out.append('<details><summary>Smaller target contexts</summary>')
+            out.extend(scorecard(keys, subset, identities, target) for target in targets[:-2])
+            out.append('</details>')
+        out.append('<h3 class="section-label">Generation speed after first output</h3>'
+                   '<p class="muted">The stream rate covers the observed output. '
+                   'Use a representative output budget when benchmarking long generations.</p>'
+                   '<div class="legend">')
         for i, key in enumerate(keys):
             color, dash = style(i)
-            out.append(f'<div><svg width="30" height="12" aria-hidden="true"><line x1="1" y1="6" x2="29" y2="6" stroke="{color}" stroke-width="3" stroke-dasharray="{dash}"/></svg> {marker(i, endpoint_label(key, keys, identities), key)}</div>')
+            out.append(f'<div><svg width="30" height="12" aria-hidden="true"><line x1="1" y1="6" x2="29" y2="6" stroke="{color}" stroke-width="2.5" stroke-dasharray="{dash}"/></svg> {marker(i, endpoint_label(key, keys, identities), key)}</div>')
         out.append('</div><div class="charts">')
-        plots = [
-            dict(title='Fresh generation rate', subtitle='Estimated streamed output after first output arrives; higher is better.', phase='fresh', field='stream_tps', unit='tokens/s'),
-            dict(title='Fresh time to first output', subtitle='Initial ingestion and request overhead; lower is better.', phase='fresh', field='ttft_s', unit='seconds', log=True),
-            dict(title='Extended-prefix end-to-end throughput', subtitle='Agent-like follow-up: includes prefix processing and generation; higher is better.', phase='extended-prefix', field='e2e_tps', unit='tokens/s'),
-            dict(title='Extended-prefix time to first output', subtitle='Cost of appending to an earlier prompt; lower is better.', phase='extended-prefix', field='ttft_s', unit='seconds', log=True),
-            dict(title='Exact-prefix time to first output', subtitle='Repeated identical prompt; lower is better.', phase='exact-prefix', field='ttft_s', unit='seconds', log=True),
-            dict(title='Extended-prefix reported cache share', subtitle='API-reported cached tokens / prompt tokens; zero is not proof of an internal cache miss.', phase='extended-prefix', field='cache_percent', unit='percent', percent=True),
+        generation = [
+            dict(title='Fresh generation rate', subtitle='Streamed tokens per second for a new prompt.', phase='fresh', field='stream_tps', unit='tokens/s'),
+            dict(title='Extended-prefix generation rate', subtitle='Streamed tokens per second after appending to the previous prompt.', phase='extended-prefix', field='stream_tps', unit='tokens/s'),
         ]
-        out.extend(chart(subset, keys, targets, identities, **spec) for spec in plots)
+        out.extend(chart(subset, keys, targets, identities, **spec) for spec in generation)
+        out.append('</div><h3 class="section-label">Request latency and prefix reuse</h3><div class="charts">')
+        requests = [
+            dict(title='Fresh time to first output', subtitle='Initial ingestion and request overhead.', phase='fresh', field='ttft_s', unit='seconds', log=True),
+            dict(title='Extended-prefix time to first output', subtitle='Time to first output when appending to a previous prompt.', phase='extended-prefix', field='ttft_s', unit='seconds', log=True),
+            dict(title='Extended-prefix end-to-end throughput', subtitle='Output tokens per second over the entire follow-up request.', phase='extended-prefix', field='e2e_tps', unit='tokens/s'),
+            dict(title='Exact-prefix time to first output', subtitle='Repeated identical prompt.', phase='exact-prefix', field='ttft_s', unit='seconds', log=True),
+            dict(title='Extended-prefix reported cache share', subtitle='Share of input tokens reported as cached by the API.', phase='extended-prefix', field='cache_percent', unit='percent', percent=True),
+        ]
+        out.extend(chart(subset, keys, targets, identities, **spec) for spec in requests)
         out.append('</div></section>')
     return ''.join(out)
 

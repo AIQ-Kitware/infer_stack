@@ -73,7 +73,7 @@ def _filter_inventory_to_allowed(
     filtered = [
         g for g in inventory.get('gpus', []) if g.get('index') in allowed_set
     ]
-    return {'gpu_count': len(filtered), 'gpus': filtered}
+    return {**inventory, 'gpu_count': len(filtered), 'gpus': filtered}
 
 
 def effective_inventory(args: Any | None) -> dict[str, Any] | None:

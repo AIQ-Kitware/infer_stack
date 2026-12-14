@@ -19,16 +19,19 @@ from typing import Any
 import kwconf as kw
 import yaml
 
-from ..leasing import Catalog, CatalogError
+from ..leasing import Catalog, CatalogError, breeze
 from ..leasing.catalog_edit import (
     SECTIONS,
+    canonicalize_catalog_source,
     dump_catalog_source,
     load_catalog_source,
     merge_catalog_fragment,
     next_indexed_name,
     slug_alias,
+    validate_catalog_source,
     write_catalog_source,
 )
+from ..leasing.launch import LLAMA_CPP
 from ..paths import config_root
 from .context import _apply_path_overrides
 from .options import (
@@ -144,7 +147,7 @@ def _list(config, section) -> int:
 
 
 def _show(config, section, name) -> int:
-    data = load_catalog_source(_catalog_path(config))
+    data = canonicalize_catalog_source(load_catalog_source(_catalog_path(config)))
     entries = data.get(section) or {}
     # No name -> show every entry in the section (the whole `endpoints:` block),
     # rather than erroring on a `None` lookup.
@@ -505,15 +508,19 @@ class CatalogImportCLI(_CatalogCommon, _SimulateHardwareMixin,
                 print(f'catalog import: {row["note"]}', file=sys.stderr)
             fragment = row['fragment']
 
+        existing = load_catalog_source(path)
         try:
-            updated, added = merge_catalog_fragment(load_catalog_source(path), fragment)
+            updated, added = merge_catalog_fragment(existing, fragment)
         except ValueError as ex:
             raise SystemExit(f'catalog import: {ex}') from ex
         if config.dry_run:
             _save_catalog(path, updated, dry_run=True)
-        elif added:
+        elif updated != existing:
             _save_catalog(path, updated)
-            print(f'imported {name} into {path}: {", ".join(added)}')
+            if added:
+                print(f'imported {name} into {path}: {", ".join(added)}')
+            else:
+                print(f'updated catalog entries in {path}')
         else:
             print(f'catalog profile {name} already present (unchanged)')
         return 0
@@ -558,7 +565,7 @@ class CatalogShowCLI(_PathOverridesMixin):
     @classmethod
     def main(cls, argv=True, **kwargs):
         config = cls.cli(argv=argv, data=kwargs)
-        data = load_catalog_source(_catalog_path(config))
+        data = canonicalize_catalog_source(load_catalog_source(_catalog_path(config)))
         if config.name:
             hits = {
                 s: data[s][config.name]
@@ -720,6 +727,11 @@ class EndpointAddCLI(_CatalogCommon):
     ``NAME`` when you want a stable alias decoupled from the model (e.g. ``chat``
     you can re-point).
 
+    ``--yaml`` accepts a complete endpoint mapping as text (``-`` reads
+    stdin); ``--yaml-file`` reads the same format from a file. With no NAME,
+    provide a single alias-to-endpoint mapping, as emitted by endpoint show.
+    YAML input replaces the field-building flags, not the existing catalog.
+
     ``--external-api-base`` and ``--external-model`` instead register a server
     that already runs elsewhere (OpenAI-compatible): infer-stack routes the
     alias to it through the gateway and runs nothing, so none of the runtime
@@ -733,7 +745,15 @@ class EndpointAddCLI(_CatalogCommon):
         None, position=1, type=str,
         help='Endpoint alias (default: {model}-N, auto-incrementing).',
     )
-    engine = kw.Value(None, type=str, choices=['vllm', 'ollama'],
+    yaml = kw.Value(
+        None, parser=str,
+        help='Complete endpoint YAML mapping, or - to read stdin. '
+             'Omit NAME for a single alias-to-endpoint mapping.',
+    )
+    yaml_file = kw.Value(
+        None, type=str, help='Read endpoint YAML from a file instead.',
+    )
+    engine = kw.Value(None, type=str, choices=['vllm', LLAMA_CPP, 'ollama', breeze.ENGINE],
                       help='How infer-stack runs it (default: vllm).')
     external_api_base = kw.Value(
         None, type=str,
@@ -747,7 +767,7 @@ class EndpointAddCLI(_CatalogCommon):
         None, type=str,
         help="Variable holding the external server's key (its name, not the key).",
     )
-    model = kw.Value(None, type=str, help='Model name (vllm) or tag (ollama).')
+    model = kw.Value(None, type=str, help='Catalog model name or Ollama tag.')
     host = kw.Value(None, type=str, help='Runtime host (ollama).')
     served_name = kw.Value(
         None, type=str, alias=['public-name'],
@@ -761,11 +781,10 @@ class EndpointAddCLI(_CatalogCommon):
         help='Reclaim policy when idle.',
     )
     protocol = kw.Value(
-        None, type=str, choices=['chat', 'completions'],
-        help='Which OpenAI surface this endpoint serves. Load-bearing twice: '
-             'a base model has no chat template, and the readiness probe '
-             'follows this — declaring chat for a completions-only serve '
-             'blocks `acquire` until the TTL. Default (unset): chat.',
+        None, type=str, choices=['chat', 'completions', breeze.PROTOCOL],
+        help='Which OpenAI surface this endpoint serves. The readiness probe '
+             'follows this: completions for base text models, speech for Breeze. '
+             'Default (unset): chat.',
     )
     reasoning_efforts = kw.Value(
         [], nargs='*', parser=str,
@@ -784,6 +803,11 @@ class EndpointAddCLI(_CatalogCommon):
              'for automatic VRAM-aware placement. This is a local operator '
              'override and is intentionally less portable than --min-vram-gib.',
     )
+    max_output_tokens = kw.Value(
+        None, type=int, help='Advertised client completion ceiling (metadata only).')
+    supports_vision = kw.Value(
+        None, type=str, choices=['true', 'false'],
+        help='Declare image input support (metadata only).')
     # vLLM runtime conveniences
     max_model_len = kw.Value(None, type=int)
     gpu_mem = kw.Value(
@@ -806,6 +830,8 @@ class EndpointAddCLI(_CatalogCommon):
         config = cls.cli(argv=argv, data=kwargs)
         path = _catalog_path(config)
         data = load_catalog_source(path)
+        if config.yaml is not None or config.yaml_file is not None:
+            return cls._add_yaml(config, path, data)
         if config.external_api_base or config.external_model or config.external_api_key_env:
             return cls._add_external(config, path, data)
         if config.name:
@@ -845,6 +871,10 @@ class EndpointAddCLI(_CatalogCommon):
             entry['reclaim'] = {'policy': config.reclaim}
         if config.protocol:
             entry['protocol'] = config.protocol
+        if config.max_output_tokens is not None:
+            entry['max_output_tokens'] = config.max_output_tokens
+        if config.supports_vision is not None:
+            entry['supports_vision'] = config.supports_vision == 'true'
         if config.reasoning_efforts:
             entry['reasoning_efforts'] = list(config.reasoning_efforts)
         placement: dict[str, Any] = {}
@@ -872,6 +902,67 @@ class EndpointAddCLI(_CatalogCommon):
 
 
     @classmethod
+    def _add_yaml(cls, config, path, data) -> int:
+        """Register a literal endpoint using the canonical catalog writer."""
+        if config.yaml is not None and config.yaml_file is not None:
+            raise SystemExit('endpoint add: choose --yaml or --yaml-file, not both')
+        fields = (
+            'engine', 'model', 'host', 'served_name', 'reclaim', 'protocol',
+            'reasoning_efforts', 'min_vram_gib', 'gpu', 'max_model_len',
+            'max_output_tokens', 'supports_vision',
+            'gpu_mem', 'tensor_parallel', 'extra_args', 'runtime',
+            'external_api_base', 'external_model', 'external_api_key_env',
+        )
+        given = [f'--{key.replace("_", "-")}' for key in fields
+                 if getattr(config, key) is not None and getattr(config, key) != []]
+        if given:
+            raise SystemExit('endpoint add: YAML input cannot be combined with '
+                             + ', '.join(given))
+        try:
+            if config.yaml_file is not None:
+                text = Path(config.yaml_file).expanduser().read_text(encoding='utf-8')
+            elif config.yaml == '-':
+                text = sys.stdin.read()
+            else:
+                text = config.yaml
+            entry = yaml.safe_load(text)
+        except (OSError, UnicodeError, yaml.YAMLError) as ex:
+            raise SystemExit(f'endpoint add: cannot read endpoint YAML: {ex}') from ex
+        if not isinstance(entry, dict) or not entry:
+            raise SystemExit('endpoint add: expected a nonempty YAML mapping')
+        name = config.name
+        if name is None:
+            if len(entry) != 1:
+                raise SystemExit('endpoint add: give NAME or a single '
+                                 'alias-to-endpoint YAML mapping')
+            name, entry = next(iter(entry.items()))
+        if not isinstance(name, str) or not name.strip():
+            raise SystemExit('endpoint add: expected a nonempty string alias')
+        if not isinstance(entry, dict) or not entry:
+            raise SystemExit('endpoint add: expected a nonempty endpoint mapping')
+
+        # Validate before canonicalizing (e.g. conflicting legacy/current served
+        # names must be rejected, not silently reconciled). Compare canonical
+        # entries so a repeated import of legacy spellings is a true no-op.
+        updated = {**data, 'endpoints': {**data['endpoints'], name: entry}}
+        try:
+            validate_catalog_source(updated)
+            current = canonicalize_catalog_source(data)
+            canonical = canonicalize_catalog_source(updated)
+            action = _exists_guard(current, 'endpoints', name, config.force,
+                                   canonical['endpoints'][name])
+            if action == 'unchanged':
+                if not config.dry_run:
+                    print(f"endpoint '{name}' already up to date")
+                return 0
+            _save_catalog(path, updated, dry_run=config.dry_run)
+        except (TypeError, ValueError, AttributeError, KeyError) as ex:
+            raise SystemExit(f'endpoint add: invalid endpoint YAML: {ex}') from ex
+        if not config.dry_run:
+            print(f"added endpoint '{name}'")
+        return 0
+
+    @classmethod
     def _add_external(cls, config, path, data) -> int:
         """``endpoint add NAME --external-api-base URL --external-model M``."""
         from ..leasing.endpoints import external_errors
@@ -887,6 +978,7 @@ class EndpointAddCLI(_CatalogCommon):
             '--tensor-parallel': config.tensor_parallel,
             '--extra-args': config.extra_args, '--runtime': config.runtime or None,
             '--reasoning-efforts': config.reasoning_efforts or None,
+            '--max-output-tokens': config.max_output_tokens,
         }
         given = [flag for flag, value in managed.items() if value is not None]
         if given:
@@ -899,6 +991,8 @@ class EndpointAddCLI(_CatalogCommon):
         if config.external_api_key_env:
             ext['api_key_env'] = config.external_api_key_env
         entry: dict[str, Any] = {'external': ext}
+        if config.supports_vision is not None:
+            entry['supports_vision'] = config.supports_vision == 'true'
         if config.protocol:
             entry['protocol'] = config.protocol
         problems = external_errors(config.name, entry, ext)
@@ -914,6 +1008,159 @@ class EndpointAddCLI(_CatalogCommon):
         if not config.dry_run:
             print(f"added external endpoint '{config.name}' -> "
                   f"{config.external_model} at {config.external_api_base}")
+        return 0
+
+
+class EndpointEditCLI(_CatalogCommon):
+    """Update selected fields of an existing endpoint on the serving host.
+
+    Example: ``infer-stack catalog endpoint edit chat --max-model-len 131072``.
+    Use ``--set runtime.env.MODE=long`` to edit a nested field. Values are
+    parsed as YAML, just like ``catalog endpoint add --runtime``.
+    """
+
+    __command__ = 'edit'
+    __repeatable_list_options__ = ('fields',)
+    name = kw.Value(None, position=1, type=str, required=True, help='Endpoint alias.')
+    max_model_len = kw.Value(None, type=int, help='Context window in tokens.')
+    max_output_tokens = kw.Value(
+        None, type=int, help='Advertised client completion ceiling (metadata only).')
+    supports_vision = kw.Value(
+        None, type=str, choices=['true', 'false'],
+        help='Declare image input support (metadata only).')
+    vision_projector = kw.Value(None, type=str,
+        help='Enable llama.cpp vision with a projector URL or container file path.')
+    vision_cpu = kw.Value(False, isflag=True,
+        help='With --vision-projector, keep the vision projector on CPU.')
+    disable_vision = kw.Value(False, isflag=True,
+        help='Disable llama.cpp vision and advertise supports_vision=false.')
+    fields = kw.Value([], nargs='+', type=str, alias=['set'],
+                      help='Dotted KEY=VALUE edits, e.g. runtime.max_model_len=131072.')
+    ledger = kw.Value(None, type=str, help='Path to the lease ledger SQLite db.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from contextlib import ExitStack
+        from copy import deepcopy
+        import shlex
+
+        from .commands_leasing import _open_ledger
+        from .remote import server_url
+
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        changes = _parse_kv(config.fields)
+        if config.max_model_len is not None:
+            changes['runtime.max_model_len'] = config.max_model_len
+        if config.max_output_tokens is not None:
+            changes['max_output_tokens'] = config.max_output_tokens
+        if config.supports_vision is not None:
+            changes['supports_vision'] = config.supports_vision == 'true'
+        projector_change = config.vision_projector is not None or config.disable_vision
+        if config.vision_projector is not None and config.disable_vision:
+            raise SystemExit('endpoint edit: choose --vision-projector or --disable-vision')
+        if config.vision_cpu and config.vision_projector is None:
+            raise SystemExit('endpoint edit: --vision-cpu requires --vision-projector')
+        if projector_change and 'supports_vision' in changes:
+            raise SystemExit('endpoint edit: projector edits set supports_vision themselves')
+        if not changes and not projector_change:
+            raise SystemExit('endpoint edit: provide a field edit or projector option')
+
+        with ExitStack() as stack:
+            ledger = None
+            if not config.dry_run:
+                if server_url(config):
+                    raise SystemExit(
+                        'endpoint edit updates a local catalog. Run it with the serving host’s local configuration.'
+                    )
+                ledger = _open_ledger(config)
+                stack.callback(ledger.store.close)
+                # Serialize lease admission and the catalog write with the same
+                # authority transaction used by acquire/release.
+                stack.enter_context(ledger.store.transaction())
+            data = load_catalog_source(path)
+            if config.name not in data['endpoints']:
+                raise SystemExit(_not_found(config.name, data))
+            entry = data['endpoints'][config.name]
+            before = deepcopy(entry)
+            for key, value in changes.items():
+                parts = key.split('.')
+                if not all(parts):
+                    raise SystemExit(f'endpoint edit: invalid field path {key!r}')
+                target = entry
+                for part in parts[:-1]:
+                    target = target.setdefault(part, {})
+                    if not isinstance(target, dict):
+                        raise SystemExit(f'endpoint edit: {key!r} crosses a field that is not a mapping')
+                target[parts[-1]] = value
+
+            if projector_change:
+                from ..vision import projector_edit
+                try:
+                    entry = projector_edit(entry, config.vision_projector, cpu=config.vision_cpu)
+                except ValueError as ex:
+                    raise SystemExit(f'endpoint edit: {ex}') from ex
+                data['endpoints'][config.name] = entry
+
+            if ledger is not None:
+                if entry == before:
+                    print(f"endpoint '{config.name}' already up to date")
+                    return 0
+                leases = ledger.active_endpoint_leases(config.name)
+                if leases:
+                    flags = []
+                    for name in ('ledger', 'config_dir', 'data_dir'):
+                        value = getattr(config, name)
+                        if value:
+                            flags.extend((f'--{name.replace("_", "-")}', value))
+                    commands = [
+                        shlex.join(['infer-stack', 'release', lease.id, '--evict', *flags])
+                        for lease in leases
+                    ]
+                    raise SystemExit(
+                        f"endpoint edit: '{config.name}' is in use. To release its leases "
+                        "and evict their idle deployments, run:\n  " + '\n  '.join(commands)
+                    )
+            _save_catalog(path, data, dry_run=config.dry_run)
+
+        if not config.dry_run:
+            print(f"edited endpoint '{config.name}' in {path}")
+        return 0
+
+
+class EndpointCloneCLI(_CatalogCommon):
+    """Copy an existing endpoint as a new alias, with optional placement/field edits.
+
+    The source is never changed, even if it has a live lease. An existing
+    destination must be identical; no force-overwrite path is provided.
+    """
+    __command__ = 'clone'
+    __repeatable_list_options__ = ('fields',)
+    source = kw.Value(None, position=1, type=str, required=True, help='Source endpoint alias.')
+    name = kw.Value(None, position=2, type=str, required=True, help='New endpoint alias.')
+    gpu = kw.Value([], nargs='*', type=int, help='Pin the new endpoint to these physical GPU indices.')
+    fields = kw.Value([], nargs='+', type=str, alias=['set'], help='Dotted KEY=VALUE overrides (YAML values).')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing.catalog_edit import clone_endpoint
+
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        data = load_catalog_source(path)
+        changes = _parse_kv(config.fields)
+        if config.gpu:
+            if 'placement.gpu_indices' in changes or 'placement' in changes:
+                raise SystemExit('endpoint clone: choose --gpu or a placement override')
+            changes['placement.gpu_indices'] = list(config.gpu)
+        try:
+            updated, added = clone_endpoint(data, config.source, config.name, changes)
+            _save_catalog(path, updated, dry_run=config.dry_run)
+        except (ValueError, TypeError) as ex:
+            raise SystemExit(f'endpoint clone: {ex}') from ex
+        if not config.dry_run:
+            print(f"cloned '{config.source}' as '{config.name}'" if added else
+                  f"endpoint '{config.name}' already up to date")
         return 0
 
 
@@ -979,6 +1226,8 @@ class CatalogEndpointCLI(kw.ModalCLI):
     """Manage catalog endpoints."""
     __command__ = 'endpoint'
     add = EndpointAddCLI
+    clone = EndpointCloneCLI
+    edit = EndpointEditCLI
     list = EndpointListCLI
     show = EndpointShowCLI
     rm = EndpointRmCLI
@@ -1201,6 +1450,53 @@ class CatalogPublishCLI(RemoteOptions, _PathOverridesMixin):
         return 0
 
 
+class CatalogBreezeCLI(_CatalogCommon):
+    """Register two pinned Breeze replicas and the named standing bundles."""
+    __command__ = 'breeze'
+    model_dir = kw.Value(None, type=str, required=True, help='Existing pinned Breeze model directory.')
+    voices_dir = kw.Value(None, type=str, required=True, help='Existing authorized voice references directory.')
+    qwen = kw.Value(None, type=str, help='Existing managed text endpoint for mixed and chat-only bundles.')
+    gpus = kw.Value('0,1', type=str, help='Exactly two distinct local GPU indices; first is the retained Breeze replica.')
+    fast = kw.Value(False, isflag=True, help='Enable the Breeze fast path.')
+    pin_qwen = kw.Value(False, isflag=True, help='Explicitly pin an unpinned vLLM/llama.cpp Qwen endpoint to the second GPU.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing import breeze
+        config = cls.cli(argv=argv, data=kwargs)
+        path = _catalog_path(config)
+        data = load_catalog_source(path)
+        try:
+            gpus = [int(s) for s in config.gpus.split(',')]
+            if len(gpus) != 2 or len(set(gpus)) != 2 or min(gpus) < 0:
+                raise ValueError('give two distinct nonnegative GPU indices')
+            if config.qwen:
+                ep = Catalog.from_dict(data).endpoints.get(config.qwen)
+                if ep is None or ep.external is not None or ep.protocol not in ('chat', 'completions'):
+                    raise ValueError('--qwen must name an existing managed text endpoint')
+                if ep.engine in ('vllm', 'llama.cpp'):
+                    current = ep.placement.get('gpu_indices')
+                    if current is None and config.pin_qwen:
+                        data['endpoints'][config.qwen].setdefault('placement', {})['gpu_indices'] = [gpus[1]]
+                    elif current != [gpus[1]]:
+                        raise ValueError(f'Qwen must be pinned to GPU {gpus[1]} for reversible switches; use --pin-qwen for an unpinned endpoint or adjust --gpus')
+                elif ep.engine == 'ollama':
+                    if Catalog.from_dict(data).hosts[ep.host].gpu_indices != [gpus[1]]:
+                        raise ValueError(f'pin the Qwen Ollama host to GPU {gpus[1]} first')
+                else:
+                    raise ValueError('unsupported Qwen engine for these bundles')
+            fragment = breeze.catalog_fragment(gpus, str(Path(config.model_dir).expanduser().resolve()),
+                                               str(Path(config.voices_dir).expanduser().resolve()),
+                                               qwen=config.qwen, fast=config.fast)
+            updated, added = merge_catalog_fragment(data, fragment)
+        except (ValueError, CatalogError) as ex:
+            raise SystemExit(str(ex)) from ex
+        _save_catalog(path, updated, dry_run=config.dry_run)
+        if not config.dry_run:
+            print('added: ' + (', '.join(added) or '(already registered)'))
+        return 0
+
+
 class CatalogModalCLI(kw.ModalCLI):
     """Edit the user serving catalog (models / endpoints / hosts / bundles)."""
 
@@ -1209,6 +1505,7 @@ class CatalogModalCLI(kw.ModalCLI):
     init = CatalogInitCLI
     suggest = CatalogSuggestCLI
     import_preset = CatalogImportCLI
+    breeze = CatalogBreezeCLI
     path = CatalogPathCLI
     show = CatalogShowCLI
     validate = CatalogValidateCLI

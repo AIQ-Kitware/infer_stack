@@ -441,9 +441,18 @@ _SETTINGS: tuple[_Setting, ...] = (
 # Keys the leasing world actually honors (others are allowed but warned about).
 # `config init` prompts for and persists exactly these.
 KNOWN_SETTINGS = {s.key: s.help for s in _SETTINGS}
-# Backend-specific keys `config init` does not prompt for but `config set`
-# recognizes without a warning (see docs/kubeai-backend.md).
+# Optional and backend-specific keys `config init` does not prompt for but
+# `config set` recognizes without a warning (see docs/operations.md and
+# docs/kubeai-backend.md).
 BACKEND_SETTINGS = {
+    'litellm_image': (
+        'Override the managed LiteLLM gateway image (full image reference). '
+        'Null restores the bundled pin. Use config apply, or acquire at quiescence.'
+    ),
+    'litellm_anthropic_transport': (
+        'Messages translation transport: chat-completions (default) or auto '
+        '(LiteLLM chooses). Null restores the default. Use config apply.'
+    ),
     'postgres_dsn_file': 'Private PostgreSQL authority DSN file; install infer-stack[postgres]. Default is local SQLite.',
     'server_url': 'Canonical infer-stack control API URL for remote client verbs.',
     'server_token_file': 'Private client control credential file path.',
@@ -620,9 +629,17 @@ class ConfigSetCLI(_PathOverridesMixin):
             print(f"warning: '{config.key}' is not a recognized setting "
                   f'(known: {", ".join(known)})')
         settings = load_settings()
-        settings[config.key] = yaml.safe_load(config.value)
+        value = yaml.safe_load(config.value)
+        if config.key == 'litellm_anthropic_transport':
+            from ..leasing.profile import ANTHROPIC_TRANSPORTS
+            if value is not None and value not in ANTHROPIC_TRANSPORTS:
+                raise SystemExit('litellm_anthropic_transport must be auto, chat-completions, or null')
+        settings[config.key] = value
         path = save_settings(settings)
         print(f"set {config.key} = {settings[config.key]!r}  ({path})")
+        if config.key in ('litellm_image', 'litellm_anthropic_transport'):
+            print('Saved; use `infer-stack config status` to compare with effective gateway '
+                  'settings, then `infer-stack config apply` to restart the gateway.')
         return 0
 
 
@@ -694,7 +711,7 @@ class ConfigEditCLI(_PathOverridesMixin):
         return 0
 
 
-from .commands_leasing import ConfigPublishCLI  # noqa: E402
+from .commands_leasing import ConfigApplyCLI, ConfigPublishCLI, ConfigStatusCLI  # noqa: E402
 
 
 class ConfigModalCLI(kw.ModalCLI):
@@ -709,3 +726,5 @@ class ConfigModalCLI(kw.ModalCLI):
     get = ConfigGetCLI
     edit = ConfigEditCLI
     publish = ConfigPublishCLI
+    status = ConfigStatusCLI
+    apply = ConfigApplyCLI

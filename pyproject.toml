@@ -48,6 +48,7 @@ optional-dependencies.tests = [
 ]
 optional-dependencies.tui = [
   "textual>=0.50",
+  "httpx>=0.27,<1",
 ]
 optional-dependencies.postgres = [
   "psycopg[binary]>=3.2,<4",
@@ -63,7 +64,8 @@ package-data.infer_stack = [
   "templates/*.j2",
   "mockserver/data/*.yaml",
   "runtime_images/*/Dockerfile",
-  "runtime_images/*/launcher.py",
+  "runtime_images/*/*.py",
+  "runtime_images/*/README.md",
 ]
 package-data."*" = [
   "requirements/*.txt",

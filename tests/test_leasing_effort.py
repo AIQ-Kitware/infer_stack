@@ -163,3 +163,53 @@ def test_dynamic_gateway_publishes_effort_and_repairs_capability_drift(tmp_path)
     before = len(gw.calls)
     assert backend.gateway._reconcile_routes() is True
     assert len(gw.calls) == before
+
+
+def test_remembered_kubeai_route_retains_native_levels():
+    route = GatewayRoute('k', 'openai', 'model-k', 'http://kubeai/openai/v1',
+                         origin='upstream', reasoning_efforts=('none', 'low', 'high', 'xhigh'))
+    rows = remembered_rows([], {}, defined=set(), extra=[route])
+    assert registry_route('k', rows['k']).entry() == route.entry()
+    assert registry_route('old', {'engine': 'upstream', 'api_base': 'http://kubeai/v1'}).reasoning_efforts == ()
+
+
+@pytest.mark.parametrize('dynamic', [False, True])
+def test_kubeai_gateway_keeps_native_effort_declarations(tmp_path, dynamic):
+    from test_leasing_kubeai import make_front_door_backend, vllm
+
+    be, _ = make_front_door_backend(tmp_path, dynamic_routing=dynamic)
+    be.catalog = _catalog(('none', 'low', 'high', 'xhigh'))
+    expected = ['none', 'low', 'high', 'xhigh']
+    if not dynamic:
+        be.converge([], apply=False)
+        (route,) = yaml.safe_load((be.gateway.state_dir / 'litellm_config.yaml').read_text())['model_list']
+        assert route['model_info']['reasoning_effort_levels'] == expected
+    # A deployment admitted before the declaration was added must still
+    # get the current catalog levels, not the old empty served snapshot.
+    d = vllm('grp-a', served='hq', max_model_len=65536)
+    d.served = {'hq': {'served_model_name': 'hq', 'protocol': 'chat'}}
+    be.converge([d], apply=False)
+    if dynamic:
+        import json
+        (route,) = json.loads((be.gateway.state_dir / 'litellm_routes.json').read_text())
+    else:
+        (route,) = yaml.safe_load((be.gateway.state_dir / 'litellm_config.yaml').read_text())['model_list']
+    assert route['model_info']['reasoning_effort_levels'] == expected
+    assert route['litellm_params']['allowed_openai_params'] == ['reasoning_effort']
+
+
+def test_in_cluster_gateway_publishes_native_effort_levels(tmp_path):
+    from test_leasing_kubeai import make_cluster_gateway_backend, vllm
+
+    be, kubectl = make_cluster_gateway_backend(tmp_path)
+    d = vllm('grp-a', served='hq')
+    d.served['grp-a']['reasoning_efforts'] = ['low', 'medium', 'xhigh']
+    be.converge([d])
+    (route,) = yaml.safe_load(kubectl.gateway_objects['ConfigMap']['data']['config.yaml'])['model_list']
+    assert route['model_info']['reasoning_effort_levels'] == ['low', 'medium', 'xhigh']
+
+
+@pytest.mark.parametrize('engine', ['upstream', 'llama.cpp'])
+def test_invalid_remembered_effort_metadata_is_not_advertised(engine):
+    row = {'engine': engine, 'api_base': 'http://kubeai/v1', 'reasoning_efforts': 'high'}
+    assert registry_route('old', row).reasoning_efforts == ()

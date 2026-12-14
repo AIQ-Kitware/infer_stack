@@ -11,6 +11,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..hardware import host_memory_snapshot
+
 
 def _read(path):
     try:
@@ -91,33 +93,71 @@ def gpu_facts(indices, inventory=None):
     return rows
 
 
+def host_activity_snapshot(proc=Path('/proc')):
+    """System-wide counters, not per-process attribution. Deltas expose active
+    swapping and CPU pressure without depending on vmstat or process listings.
+    """
+    proc = Path(proc)
+    # The periodic sampler is independent of the before/after request hooks.
+    from ..hardware import host_memory_snapshot as memory_snapshot
+    data = {'memory': memory_snapshot(proc / 'meminfo')}
+    stat = _read(proc / 'stat') or ''
+    fields = stat.splitlines()[0].split() if stat else []
+    if fields and fields[0] == 'cpu':
+        try:
+            data['cpu_ticks'] = dict(zip(
+                ('user', 'nice', 'system', 'idle', 'iowait', 'irq', 'softirq', 'steal'),
+                (int(x) for x in fields[1:9])))
+        except ValueError:
+            pass
+    vmstat = _read(proc / 'vmstat') or ''
+    for line in vmstat.splitlines():
+        key, _, value = line.partition(' ')
+        if key in ('pswpin', 'pswpout', 'pgmajfault'):
+            try:
+                data[key] = int(value)
+            except ValueError:
+                pass
+    return data
+
+
 class Sampler:
     """Sample negotiated link and resource use while requests are in flight."""
     def __init__(self, gpus, interval=1.0):
         self.gpus = {g['uuid']: g for g in gpus if g.get('uuid')}
         self.interval = interval
         self.samples = []
+        self.host_samples = []
         self.stop = threading.Event()
         self.thread = None
 
     def __enter__(self):
-        if self.gpus:
-            self.thread = threading.Thread(target=self._loop, daemon=True)
-            self.thread.start()
+        self.started = time.monotonic()
+        self.host_samples.append({'seconds': 0.0, **host_activity_snapshot()})
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
         return self
 
     def __exit__(self, *exc):
         self.stop.set()
         if self.thread:
             self.thread.join()
+        self.host_samples.append({
+            'seconds': round(time.monotonic() - self.started, 3),
+            **host_activity_snapshot(),
+        })
 
     def _loop(self):
         fields = ['uuid', 'memory.used', 'utilization.gpu', 'power.draw',
                   'temperature.gpu', 'clocks.sm', 'clocks.mem',
                   'pcie.link.gen.current', 'pcie.link.width.current']
-        start = time.monotonic()
+        start = self.started
         while not self.stop.is_set():
-            rows = _query(fields)
+            self.host_samples.append({
+                'seconds': round(time.monotonic() - start, 3),
+                **host_activity_snapshot(),
+            })
+            rows = _query(fields) if self.gpus else []
             for row in rows:
                 if row['uuid'] not in self.gpus:
                     continue

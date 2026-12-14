@@ -57,6 +57,11 @@ from .catalog import (
 
 PROFILE_VERSION = 1
 
+# Older snapshots omit this key: preserve their original LiteLLM behavior.
+ANTHROPIC_TRANSPORT_KEY = 'litellm_anthropic_transport'
+DEFAULT_ANTHROPIC_TRANSPORT = 'chat-completions'
+ANTHROPIC_TRANSPORTS = ('auto', 'chat-completions')
+
 
 class CatalogConflict(CatalogError):
     """Two catalogs in one published union define the same name differently.
@@ -226,6 +231,86 @@ def profile_drift(published: dict[str, Any], invocation: dict[str, Any]) -> list
         if published.get(key) != invocation.get(key):
             drift.append(key)
     return drift
+
+
+def _gateway_profile(profile: dict | None) -> tuple[str | None, dict]:
+    """The enabled gateway's profile, in each supported placement."""
+    if not profile:
+        return None, {}
+    backend = profile.get('backend')
+    if backend == 'compose' and profile.get('litellm'):
+        return 'compose', profile
+    if backend == 'kubeai':
+        front = profile.get('gateway')
+        if isinstance(front, dict):
+            if front.get('placement') == 'cluster':
+                return 'kubeai-cluster', front
+            if front.get('backend') == 'compose' and front.get('litellm'):
+                return 'kubeai-host', front
+    return None, {}
+
+
+def gateway_image(profile: dict | None) -> str | None:
+    """The resolved LiteLLM image, not a live container observation."""
+    placement, front = _gateway_profile(profile)
+    if placement == 'kubeai-cluster':
+        return front.get('image')
+    return (front.get('images') or {}).get('litellm')
+
+
+def gateway_anthropic_transport(profile: dict | None) -> str | None:
+    """Resolved Messages transport; missing keys retain pre-policy behavior."""
+    placement, front = _gateway_profile(profile)
+    return front.get(ANTHROPIC_TRANSPORT_KEY, 'auto') if placement else None
+
+
+def gateway_settings_candidate(stored: dict, invocation: dict | None) -> dict | None:
+    """Adopt only the LiteLLM image and Messages transport policy.
+
+    In particular this is not catalog publication, backend migration, gateway
+    relocation, or changing routing mode. A new placement must first be adopted
+    by the usual lifecycle. None means no gateway setting change is needed.
+    """
+    if invocation is None or stored.get('backend') != invocation.get('backend'):
+        raise ProfileMismatch('configured backend differs from the active backend')
+    placement, front = _gateway_profile(stored)
+    wanted_placement, wanted_front = _gateway_profile(invocation)
+    # Changing a cluster's identity is not a gateway upgrade. In particular
+    # a cluster gateway constructed with a different namespace or kubeconfig
+    # must not be used to publish the old authority's recovery inputs.
+    if stored.get('backend') == 'kubeai' and any(
+        stored.get(key) != invocation.get(key) or front.get(key) != wanted_front.get(key)
+        for key in ('namespace', 'kubeconfig')
+    ):
+        raise ProfileMismatch('cluster namespace or kubeconfig differs; '
+                              'restore the active authority before applying gateway settings')
+    if placement != wanted_placement:
+        raise ProfileMismatch('gateway placement or enablement differs; adopt that '
+                              'change at quiescence before applying gateway settings')
+    image = gateway_image(invocation)
+    transport = gateway_anthropic_transport(invocation)
+    if (gateway_image(stored) == image
+            and gateway_anthropic_transport(stored) == transport):
+        return None
+    if not placement or not image or not gateway_image(stored):
+        raise ProfileMismatch('no comparable managed gateway in the recovery profile')
+    if transport not in ANTHROPIC_TRANSPORTS:
+        raise ProfileMismatch(f'invalid Anthropic transport: {transport!r}')
+    if placement == 'kubeai-cluster':
+        updated = {**front, 'image': image}
+    else:
+        updated = {**front, 'images': {**front['images'], 'litellm': image}}
+    if transport == 'auto':
+        updated.pop(ANTHROPIC_TRANSPORT_KEY, None)
+    else:
+        updated[ANTHROPIC_TRANSPORT_KEY] = transport
+    return updated if placement == 'compose' else {**stored, 'gateway': updated}
+
+
+def settings_drift(stored: dict, invocation: dict) -> list[str]:
+    """Global render-input drift (catalogs have their own lifecycle)."""
+    return profile_drift({k: v for k, v in stored.items() if k != 'catalogs'},
+                         {k: v for k, v in invocation.items() if k != 'catalogs'})
 
 
 def _catalogs_within(want: list[dict[str, Any]], have: list[dict[str, Any]]) -> bool:

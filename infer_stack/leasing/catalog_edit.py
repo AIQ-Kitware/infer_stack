@@ -16,6 +16,7 @@ from typing import Any
 import yaml
 
 from .catalog import Catalog, CatalogError
+from .launch import VLLM, catalog_engine
 
 SECTIONS = ('models', 'endpoints', 'runtime_hosts', 'bundles')
 
@@ -45,9 +46,8 @@ def validate_catalog_source(data: dict[str, Any]) -> None:
 def canonicalize_catalog_source(data: dict[str, Any]) -> dict[str, Any]:
     """Return the canonical writable spelling of backwards-compatible input.
 
-    Reading remains liberal, but infer-stack never writes the deprecated
-    ``public_name`` endpoint key.  This keeps compatibility at the boundary
-    without perpetuating two apparent authorities in files infer-stack edits.
+    Write the current served-name key and identify known llama.cpp launchers
+    explicitly while accepting catalogs from before those spellings existed.
     """
     out = copy.deepcopy(data)
     for spec in (out.get('endpoints') or {}).values():
@@ -57,6 +57,12 @@ def canonicalize_catalog_source(data: dict[str, Any]) -> dict[str, Any]:
             if 'served_name' not in spec:
                 spec['served_name'] = spec['public_name']
             spec.pop('public_name', None)
+        if 'external' not in spec:
+            engine = spec.get('engine', VLLM)
+            runtime = spec.get('runtime')
+            actual = catalog_engine(engine, runtime if isinstance(runtime, dict) else {})
+            if actual != engine:
+                spec['engine'] = actual
     return out
 
 
@@ -92,7 +98,8 @@ def merge_catalog_fragment(existing: dict[str, Any], fragment: dict[str, Any]
     """
     if not isinstance(fragment, dict) or any(k not in SECTIONS for k in fragment):
         raise ValueError('invalid catalog fragment sections')
-    updated = copy.deepcopy(existing)
+    updated = canonicalize_catalog_source(existing)
+    fragment = canonicalize_catalog_source(fragment)
     added = []
     for section in SECTIONS:
         entries = fragment.get(section, {})
@@ -111,6 +118,34 @@ def merge_catalog_fragment(existing: dict[str, Any], fragment: dict[str, Any]
                 added.append(f'{section}:{name}')
     validate_catalog_source(updated)
     return updated, added
+
+def clone_endpoint(data: dict[str, Any], source: str, name: str,
+                   changes: dict[str, Any] | None = None
+                   ) -> tuple[dict[str, Any], list[str]]:
+    """Copy raw endpoint configuration, then apply explicit dotted overrides.
+
+    Preserve unknown-to-the-editor runtime fields and all shared model/cache
+    references. Never mutate the source, and never redefine another alias.
+    """
+    if source not in data.get('endpoints', {}):
+        raise ValueError(f"source endpoint '{source}' does not exist")
+    if not name or name == source:
+        raise ValueError('choose a distinct, nonempty destination alias')
+    if name in data.get('bundles', {}):
+        raise ValueError(f"destination '{name}' is already a bundle")
+    entry = copy.deepcopy(data['endpoints'][source])
+    for key, value in (changes or {}).items():
+        parts = key.split('.')
+        if not all(parts):
+            raise ValueError(f'invalid field path {key!r}')
+        target = entry
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+            if not isinstance(target, dict):
+                raise ValueError(f'{key!r} crosses a field that is not a mapping')
+        target[parts[-1]] = copy.deepcopy(value)
+    return merge_catalog_fragment(data, {'endpoints': {name: entry}})
+
 
 def next_indexed_name(existing: Any, base: str) -> str:
     """First free ``{base}-{N}`` (N starts at 1)."""

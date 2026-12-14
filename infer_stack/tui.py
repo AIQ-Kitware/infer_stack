@@ -17,8 +17,8 @@ polled while hidden:
   ports) and **Control** (Apply / Down) tabs, on either backend (collapsed by
   default; ``c`` toggles it).
 * **system** — live ``nvidia-smi`` GPUs + host CPU/mem (collapsed by default).
-* **api** — send a prompt to a *ready* model through the LiteLLM gateway
-  (collapsed by default).
+* **API** — send a diagnostic prompt to a *ready* model.
+* **Chat** — ephemeral multi-turn streaming conversations through LiteLLM.
 
 Responsiveness: refresh runs on a worker thread, only the visible tab / expanded
 pane's expensive data is polled, and docker's own ``up``/``down`` output is
@@ -32,7 +32,7 @@ from __future__ import annotations
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from rich.markup import escape as escape_markup
 from textual import events, work
@@ -59,6 +59,9 @@ from textual.widgets import (
     TabbedContent,
     TabPane,
 )
+
+if TYPE_CHECKING:
+    from .tui_chat import ChatPane
 
 from . import __version__
 from . import cli_equivalent as cli
@@ -94,9 +97,10 @@ NO_LOG_TARGET = object()
 # candidate that is an actual sentinel object rather than a bool.
 #: Title of the tab that shows what the TUI itself did, and its errors.
 APP_LOG_TAB_TITLE = 'TUI log'
-# The top-level tabs, in order: keys 1-5 and the command palette reach them.
+# The top-level tabs, in order: keys 1-6 and the command palette reach them.
 TOP_TABS = (('Dashboard', 'tab-dashboard'), ('API', 'tab-api'), ('TUI settings', 'tab-ui'),
-            ('Settings', 'tab-settings'), (APP_LOG_TAB_TITLE, 'tab-applog'))
+            ('Settings', 'tab-settings'), (APP_LOG_TAB_TITLE, 'tab-applog'),
+            ('Chat', 'tab-chat'))
 
 #: The docker log pane shows at most this many lines (RichLog ``max_lines``).
 LOG_PANE_LINES = 2000
@@ -125,6 +129,8 @@ ACTIVITY_VERBS = {
     '_prepare_node_action': 'inspecting node',
     '_do_node_action': 'updating node',
     '_save_endpoint': 'saving endpoint',
+    '_prepare_workload': 'planning workload',
+    '_apply_workload': 'switching workload',
     '_do_suggest': 'inspecting GPUs for a suggestion',
     '_prepare_profile_browser': 'discovering known profiles',
     '_import_profile': 'importing known profile',
@@ -318,8 +324,10 @@ class _ProfileBrowser(ModalScreen):
 
     def __init__(self, choices: list[dict], existing: dict):
         super().__init__()
+        from .leasing.catalog_edit import canonicalize_catalog_source
+
         self.choices = choices
-        self.existing = existing
+        self.existing = canonicalize_catalog_source(existing)
         self.visible_rows: list[dict] = []
         self._ready = False
 
@@ -328,7 +336,7 @@ class _ProfileBrowser(ModalScreen):
             yield Label('Browse known model profiles')
             yield Static('All known profiles, including hardware mismatches. '
                          'Fit is advisory; imports do not start or download anything.')
-            yield Input(placeholder='Search name, source, tier, fit, or modality…',
+            yield Input(placeholder='Search name, engine, source, tier, fit, or modality…',
                         id='profile-search')
             yield DataTable(id='profile-table', cursor_type='row', zebra_stripes=True)
             with VerticalScroll(id='profile-detail-scroll'):
@@ -373,7 +381,8 @@ class _ProfileBrowser(ModalScreen):
         for row in self.choices:
             state = self._state(row)
             haystack = ' '.join(str(row[k]) for k in (
-                'name', 'source', 'tier', 'modalities', 'image')).casefold() + ' ' + state.casefold()
+                'name', 'source', 'tier', 'modalities', 'image')).casefold()
+            haystack += ' ' + row.get('engine', '').casefold() + ' ' + state.casefold()
             fit = self._fit_label(row)
             haystack += ' ' + fit.casefold()
             if row['tier'] == 'frontier':
@@ -415,7 +424,7 @@ class _ProfileBrowser(ModalScreen):
         else:
             import yaml
 
-            detail = f'{row["source"]}  |  {row["modalities"]}'
+            detail = f'{row["source"]}  |  {row.get("engine", "vllm")}  |  {row["modalities"]}'
             detail += f'\nTarget: {row["requirements"]}'
             for warning in row['warnings']:
                 detail += f'\nWARNING: {warning}'
@@ -445,7 +454,7 @@ class _ProfileBrowser(ModalScreen):
         row = self._selected_row()
         if row and self._state(row) == 'Available':
             action = {'profile-import': 'import', 'profile-edit': 'edit',
-                      'profile-acquire': 'acquire'}.get(event.button.id)
+                      'profile-acquire': 'acquire'}.get(event.button.id or '')
             if action == 'import' or (action and row['backend_compatible']):
                 self.dismiss((row, action))
 
@@ -503,6 +512,8 @@ class _AddEndpointScreen(ModalScreen):
     an existing endpoint.  Fields this wizard does not own (``mounts``,
     ``protocol``, ...) are preserved when editing.  An entry still using the
     old ``serve_recipe`` is shown, and saved, as the generic fields it means.
+    A lease-protected endpoint opens the same form in read-only mode, with
+    its complete catalog entry available for inspecting long or hidden fields.
     """
 
     CSS = """
@@ -517,7 +528,9 @@ class _AddEndpointScreen(ModalScreen):
     #dialog Input, #dialog Select { margin: 0 0 1 0; }
     #dialog #buttons { height: auto; align-horizontal: right; margin: 1 0 0 0; }
     #dialog #buttons Button { margin: 0 0 0 2; }
-    #vllm-opts, #ollama-opts { height: auto; }
+    #vllm-opts, #ollama-opts, #breeze-opts { height: auto; }
+    #endpoint-read-only { color: $warning; height: auto; margin: 0 0 1 0; }
+    #endpoint-catalog-yaml { height: auto; }
     """
 
     def __init__(
@@ -528,12 +541,23 @@ class _AddEndpointScreen(ModalScreen):
         entry: dict | None = None,
         inventory: dict[str, Any] | None = None,
         kubeai: bool = False,
+        read_only_reason: str | None = None,
     ):
         super().__init__()
         self._models = models
         self._edit_name = name
-        self._entry = entry or {}
+        self._read_only_reason = read_only_reason
+        from .leasing.launch import VLLM, catalog_engine
+        from .leasing import breeze
+
+        self._entry = dict(entry or {})
+        engine = self._entry.get('engine', VLLM)
+        actual = catalog_engine(engine, self._entry.get('runtime') or {})
+        if actual != engine:
+            self._entry['engine'] = actual
         self._kubeai = kubeai
+        if kubeai and actual == breeze.ENGINE and not self._read_only_reason:
+            self._read_only_reason = 'Breeze requires the Compose backend; switch backends to edit or serve it.'
         self._gpus = sorted(
             (inventory or {}).get('gpus', []),
             key=lambda g: int(g.get('index', 0)),
@@ -567,7 +591,8 @@ class _AddEndpointScreen(ModalScreen):
     def compose(self) -> ComposeResult:
         import shlex
 
-        from .leasing.launch import env_string, translate_legacy
+        from .leasing.launch import LLAMA_CPP, env_string, translate_legacy
+        from .leasing import breeze
 
         editing = self._edit_name is not None
         rt = translate_legacy(self._entry.get('runtime') or {})
@@ -587,13 +612,18 @@ class _AddEndpointScreen(ModalScreen):
         if 'enable_prefix_caching' in rt:
             prefix_value = 'on' if rt.get('enable_prefix_caching') else 'off'
         with Vertical(id='dialog'):
-            yield Label('Edit endpoint' if editing else 'Add an endpoint',
+            yield Label('View endpoint (read-only)' if self._read_only_reason
+                        else 'Edit endpoint' if editing else 'Add an endpoint',
                         classes='title')
-            yield Static(
-                'The served name clients / Open WebUI request. Pick a model and '
-                'engine; the runtime knobs size and place it on the GPU(s).',
-                classes='hint',
-            )
+            if self._read_only_reason:
+                yield Static(self._read_only_reason, id='endpoint-read-only',
+                             markup=False)
+            else:
+                yield Static(
+                    'The served name clients / Open WebUI request. Pick a model and '
+                    'engine; the runtime knobs size and place it on the GPU(s).',
+                    classes='hint',
+                )
             # Keep Save/Cancel permanently visible. The form itself scrolls on
             # short terminals; adding GPU placement made the old all-in-one
             # dialog taller than the viewport and left Save unreachable.
@@ -612,8 +642,19 @@ class _AddEndpointScreen(ModalScreen):
                     yield Input(value=cur_model or '', placeholder='model name',
                                 id='e-model-text')
                 yield Label('engine')
-                yield Select([('vllm', 'vllm')] if self._kubeai else [('vllm', 'vllm'), ('ollama', 'ollama')],
-                             value=cur_engine, allow_blank=False, id='e-engine')
+                engines = [('vLLM', 'vllm')]
+                if not self._kubeai:
+                    engines.extend([('llama.cpp', LLAMA_CPP), ('Ollama', 'ollama')])
+                elif cur_engine == LLAMA_CPP:
+                    engines.append(('llama.cpp (Compose only)', LLAMA_CPP))
+                # A speech endpoint has a different protocol, asset schema and
+                # reclaim policy. Create a new endpoint rather than converting
+                # an existing text endpoint (or vice versa) in this form.
+                if cur_engine == breeze.ENGINE:
+                    engines = [('Breeze TTS 2' + (' (Compose only)' if self._kubeai else ''), breeze.ENGINE)]
+                elif not editing and not self._kubeai:
+                    engines.append(('Breeze TTS 2', breeze.ENGINE))
+                yield Select(engines, value=cur_engine, allow_blank=False, id='e-engine')
                 with Vertical(id='vllm-opts'):
                     yield Label('tensor-parallel size  (GPUs per replica)')
                     yield Input(value=self._rt('tensor_parallel_size'),
@@ -658,16 +699,15 @@ class _AddEndpointScreen(ModalScreen):
                     yield Label('prefix caching')
                     yield Select([('default', ''), ('on', 'on'), ('off', 'off')],
                                  value=prefix_value, allow_blank=False, id='e-prefix')
-                    yield Label('extra vLLM args  (raw flags — dtype etc. go here)')
+                    yield Label('extra vLLM args  (raw flags — dtype etc. go here)', id='e-extra-label')
                     yield Input(value=extra_str,
                                 placeholder='--dtype=half --enforce-eager',
                                 id='e-extra')
                     if not self._kubeai:
-                        yield Label('container image  (blank = the default vLLM image)')
+                        yield Label('container image')
                         yield Input(value=str(rt.get('image') or ''),
                                     placeholder='e.g. vllm/vllm-openai:v0.25.1', id='e-image')
-                        yield Label('container command  (replaces `vllm serve MODEL …`; '
-                                    'blank = stock)')
+                        yield Label('container command  (arguments for the selected image)')
                         yield Input(value=command_str,
                                     placeholder="for an image with its own launcher, e.g. single",
                                     id='e-command')
@@ -690,19 +730,63 @@ class _AddEndpointScreen(ModalScreen):
                     yield Label('extra runtime  (KEY=VALUE, space-separated)')
                     yield Input(value=self._kv_str(rt),
                                 placeholder='num_ctx=8192 keep_alive=5m', id='e-orun')
-                yield Label('reclaim policy  (when idle)')
+                with Vertical(id='breeze-opts'):
+                    yield Static('Speech API (not a LiteLLM chat route). One replica uses one GPU. '
+                                 'The lease stops the worker on release; voice and model directories are mounted read-only.',
+                                 classes='hint')
+                    for key, label in (
+                        ('model_dir', 'Model directory (absolute path)'),
+                        ('voices_dir', 'Voice reference directory (absolute path)'),
+                        ('bind_address', 'Speech bind address (loopback only)'),
+                        ('port', 'Speech gateway port'),
+                        ('model_alias', 'Speech API model alias'),
+                        ('gateway_timeout', 'Gateway timeout (seconds)'),
+                        ('start_timeout', 'Startup timeout (seconds)'),
+                        ('longform_max_seconds', 'Long-form segment limit (seconds)'),
+                    ):
+                        yield Label(label)
+                        yield Input(value=self._rt(key) if cur_engine == breeze.ENGINE else '',
+                                    placeholder=str(breeze.DEFAULTS.get(key, '')),
+                                    id=f'e-breeze-{key.replace("_", "-")}')
+                    yield Label('Fast synthesis')
+                    fast = rt.get('fast') if cur_engine == breeze.ENGINE else None
+                    yield Select([('default', ''), ('on', 'on'), ('off', 'off')],
+                                 value='' if fast is None else ('on' if fast else 'off'),
+                                 allow_blank=False, id='e-breeze-fast')
+                    yield Label('GPU placement (auto or one physical index)')
+                    yield Static(self._gpu_hint(), classes='hint')
+                    yield Input(value=self._gpu_pin_value() if cur_engine == breeze.ENGINE else 'auto',
+                                placeholder='auto or 1', id='e-breeze-gpu-pin')
+                    yield Label('Reclaim policy: stop')
+                yield Label('reclaim policy  (when idle)', id='e-reclaim-label')
                 yield Select(
                     [('default', ''), ('keep-warm', 'keep-warm'), ('stop', 'stop'),
                      ('scale-to-zero', 'scale-to-zero')],
                     value=reclaim or '', allow_blank=False, id='e-reclaim',
                 )
+                if self._read_only_reason:
+                    # Disabled Inputs cannot be scrolled horizontally; show
+                    # the whole entry too, including mounts and other fields
+                    # that have no form control. Do not interpret YAML as markup.
+                    import yaml
+
+                    yield Label('Complete catalog settings (YAML)')
+                    yield Static(yaml.safe_dump(self._entry, sort_keys=False).rstrip(),
+                                 id='endpoint-catalog-yaml', markup=False)
             with Horizontal(id='buttons'):
-                yield Button('Cancel', id='cancel')
+                yield Button('Close' if self._read_only_reason else 'Cancel', id='cancel')
                 yield Button('Save' if editing else 'Add endpoint',
-                             variant='primary', id='ok')
+                             variant='primary', id='ok',
+                             disabled=bool(self._read_only_reason))
 
     def on_mount(self) -> None:
         self._show_engine(self._entry.get('engine', 'vllm') or 'vllm')
+        if self._read_only_reason:
+            for widget in self.query(Input):
+                widget.disabled = True
+            for widget in self.query(Select):
+                widget.disabled = True
+            self.query_one('#endpoint-form', VerticalScroll).focus()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == 'e-engine':
@@ -710,9 +794,17 @@ class _AddEndpointScreen(ModalScreen):
             self._show_engine(engine)
 
     def _show_engine(self, engine: str) -> None:
+        from .leasing.launch import OPENAI_SERVER_ENGINES
+        from .leasing import breeze
+
         try:
-            self.query_one('#vllm-opts').display = engine == 'vllm'
+            self.query_one('#vllm-opts').display = engine in OPENAI_SERVER_ENGINES
+            self.query_one('#e-extra-label').display = engine == 'vllm'
+            self.query_one('#e-extra').display = engine == 'vllm'
             self.query_one('#ollama-opts').display = engine == 'ollama'
+            self.query_one('#breeze-opts').display = engine == breeze.ENGINE
+            self.query_one('#e-reclaim-label').display = engine != breeze.ENGINE
+            self.query_one('#e-reclaim').display = engine != breeze.ENGINE
         except Exception:  # noqa: BLE001
             pass
 
@@ -751,6 +843,41 @@ class _AddEndpointScreen(ModalScreen):
             * max(1, pipeline)
         )
 
+    def _breeze_fields(self) -> dict[str, Any]:
+        from .leasing import breeze
+
+        if self._kubeai:
+            raise ValueError('Breeze requires the Compose backend')
+        runtime = {}
+        for key in ('model_dir', 'voices_dir'):
+            value = self._v(f'e-breeze-{key.replace("_", "-")}').strip()
+            if not Path(value).is_absolute() or '$' in value or '\n' in value:
+                raise ValueError(f'{key} must be an absolute local directory without interpolation')
+            runtime[key] = value
+        for key in ('bind_address', 'model_alias', 'port', 'gateway_timeout',
+                    'start_timeout', 'longform_max_seconds'):
+            value = self._v(f'e-breeze-{key.replace("_", "-")}').strip()
+            if value:
+                runtime[key] = int(value) if type(breeze.DEFAULTS[key]) is int else value
+        fast = self.query_one('#e-breeze-fast', Select).value
+        if fast in ('on', 'off'):
+            runtime['fast'] = fast == 'on'
+        problems = breeze.settings_errors(runtime)
+        if problems:
+            raise ValueError('; '.join(problems))
+        placement = dict(self._entry.get('placement') or {})
+        indices = self._parse_gpu_indices(self._v('e-breeze-gpu-pin'))
+        if indices is None:
+            placement.pop('gpu_indices', None)
+        else:
+            if len(indices) != 1:
+                raise ValueError('Breeze requires exactly one GPU index per endpoint')
+            detected = {int(g['index']) for g in self._gpus}
+            if detected and indices[0] not in detected and indices != placement.get('gpu_indices'):
+                raise ValueError(f'GPU(s) not detected on this host: {indices}')
+            placement['gpu_indices'] = indices
+        return {'breeze_runtime': runtime, 'placement': placement, 'reclaim': 'stop'}
+
     def _error(self, message: str) -> None:
         # The first label is the title; using a notification keeps validation
         # text visible without repurposing an unrelated field label.
@@ -762,6 +889,8 @@ class _AddEndpointScreen(ModalScreen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == 'cancel':
             self.dismiss(None)
+            return
+        if event.button.id != 'ok' or self._read_only_reason:
             return
         try:
             value = self.query_one('#e-model', Select).value
@@ -783,13 +912,18 @@ class _AddEndpointScreen(ModalScreen):
             # does not expose (mounts/protocol/sharing/etc.).
             'base_entry': dict(self._entry),
         }
+        from .leasing.launch import OPENAI_SERVER_ENGINES
+        from .leasing import breeze
+
         try:
-            if engine == 'vllm':
+            if engine == breeze.ENGINE:
+                result.update(self._breeze_fields())
+            elif engine in OPENAI_SERVER_ENGINES:
                 tensor_parallel = self._num(self._v('e-tp'), int)
                 data_parallel = self._num(self._v('e-dp'), int)
                 placement = (
                     dict(self._entry.get('placement') or {})
-                    if self._entry.get('engine', 'vllm') == 'vllm' else {}
+                    if self._entry.get('engine', 'vllm') in OPENAI_SERVER_ENGINES else {}
                 )
                 indices = None if self._kubeai else self._parse_gpu_indices(self._v('e-gpu-pin'))
                 required = self._required_gpu_count(tensor_parallel, data_parallel)
@@ -832,7 +966,7 @@ class _AddEndpointScreen(ModalScreen):
                     'max_num_seqs': self._num(self._v('e-seqs'), int),
                     'prefix_caching': str(
                         self.query_one('#e-prefix', Select).value or ''),
-                    'extra_args': self._v('e-extra'),
+                    'extra_args': self._v('e-extra') if engine == 'vllm' else '',
                     'env': self._parse_env(self._v('e-env')),
                     'placement': placement,
                 })
@@ -902,6 +1036,47 @@ class _ConfirmScreen(ModalScreen):
         self.dismiss(event.button.id == 'ok')
 
 
+class _WorkloadScreen(ModalScreen):
+    """Choose a desired set for the same default slot as the CLI."""
+    CSS = """
+    _WorkloadScreen { align: center middle; }
+    #workload-dialog { width: 76; max-width: 95%; height: auto; padding: 1 2;
+                       border: round $accent; background: $surface; }
+    #workload-dialog Horizontal { height: auto; align-horizontal: right; }
+    #workload-dialog Button { margin: 0 0 0 1; }
+    """
+
+    def __init__(self, catalog):
+        super().__init__()
+        self._choices = [(f'{name}: {", ".join(catalog.bundles[name])}', name)
+                         for name in sorted(catalog.bundles)
+                         if catalog.bundles[name] and all(
+                             catalog.endpoints[m].external is None for m in catalog.bundles[name])]
+        self._choices.extend((name, name) for name in sorted(catalog.endpoints)
+                             if catalog.endpoints[name].external is None
+                             and name not in catalog.bundles)
+        self._choices.append(('Clear standing workload', ''))
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id='workload-dialog'):
+            yield Label('Standing workload: default')
+            yield Static('Only leases in this workload slot may be released. '
+                         'Independent leases remain protected.')
+            yield Select(self._choices, value=self._choices[0][1], allow_blank=False,
+                         id='workload-target')
+            with Horizontal():
+                yield Button('Cancel', id='cancel')
+                yield Button('Preview', variant='primary', id='preview')
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == 'cancel':
+            self.dismiss(None)
+        elif event.button.id == 'preview':
+            value = self.query_one('#workload-target', Select).value
+            if not _select_is_blank(value):
+                self.dismiss(str(value))
+
+
 class _Section(Widget):
     """A tab's content, built from ``compose_fn`` when it mounts.
 
@@ -957,13 +1132,13 @@ class InferStackTUI(App):
     #catalog-help { height: auto; color: $text-muted; padding: 0 1; }
 
     #endpoint-actions, #lease-actions, #deployment-actions, #model-actions,
-    #suggest-actions {
+    #suggest-actions, #workload-actions {
         height: auto; margin: 0 0 1 0;
     }
     /* width: 1fr + min-width: 0 so several buttons share a narrow sidebar row
        instead of overflowing it (Button's default min-width is 16). */
     #endpoint-actions Button, #model-actions Button,
-    #suggest-actions Button { width: 1fr; min-width: 0; }
+    #suggest-actions Button, #workload-actions Button { width: 1fr; min-width: 0; }
     #lease-actions Button, #deployment-actions Button {
         margin: 0 1 0 0; min-width: 8;
     }
@@ -976,7 +1151,8 @@ class InferStackTUI(App):
        render. nowrap skips that fold path entirely. (We can't just set
        line-pad: 0 -- Textual's integer CSS parser rejects 0.) */
     #endpoint-actions Button, #lease-actions Button, #deployment-actions Button,
-    #model-actions Button, #api-controls Button, #suggest-actions Button {
+    #model-actions Button, #api-controls Button, #suggest-actions Button,
+    #workload-actions Button {
         height: 1; border: none; padding: 0 1; text-wrap: nowrap;
     }
     #api { padding: 1 2; }
@@ -1094,6 +1270,7 @@ class InferStackTUI(App):
         http: Any = None,
         exit_after_paint: bool = False,
         kube_manager: Any = None,
+        chat_transport: Any = None,
     ) -> None:
         super().__init__()
         #: Quit once the first frame is drawn (``tui --exit_after_paint``).
@@ -1145,6 +1322,7 @@ class InferStackTUI(App):
         self.catalog_path = Path(catalog_path).expanduser() if catalog_path else None
         self._catalog_seen = self._catalog_stamp()   # the catalog given is this one
         self._http = http
+        self._chat_transport = chat_transport
         self._proc_factory = proc_factory or self._default_proc_factory()
         self._endpoint_names: list[str] = []
         self._model_names: list[str] = []
@@ -1236,6 +1414,8 @@ class InferStackTUI(App):
                 yield Lazy(_Section(self._compose_settings, id='section-settings'))
             with TabPane(APP_LOG_TAB_TITLE, id='tab-applog'):
                 yield from self._compose_app_log()
+            with TabPane('Chat', id='tab-chat'):
+                yield Lazy(_Section(self._compose_chat, id='chat-container'))
         yield Static('', id='status')
         yield Static('', id='activity')
         yield Footer()
@@ -1286,6 +1466,8 @@ class InferStackTUI(App):
         with Horizontal(id='suggest-actions'):
             yield Button('Suggest', id='btn-suggest')
             yield Button('Browse models', id='btn-browse-profiles')
+        with Horizontal(id='workload-actions'):
+            yield Button('Workloads', id='btn-workloads')
 
     def _compose_models(self) -> ComposeResult:
         yield Static('Models: servable weights', classes='desc')
@@ -1379,12 +1561,16 @@ class InferStackTUI(App):
                     yield DataTable(id='gpus', cursor_type='row',
                                     zebra_stripes=True)
 
+    def _compose_chat(self) -> ComposeResult:
+        from .tui_chat import ChatPane
+        yield ChatPane(transport=self._chat_transport)
+
     def _compose_api(self) -> ComposeResult:
         with Vertical(id='api'):
             yield Static(
-                'Talk to the LiteLLM gateway. Only models that are up and ready '
-                'are listed. Ctrl+click a URL to open it; buttons copy to your '
-                'clipboard.', classes='desc',
+                'Talk to the LiteLLM gateway. Only ready text endpoints are listed. '
+                'For speech, use infer-stack test ENDPOINT. Ctrl+click a URL to open '
+                'it; buttons copy to your clipboard.', classes='desc',
             )
             yield Static('', id='api-urls', markup=False)
             if self._is_kube:
@@ -1865,8 +2051,17 @@ class InferStackTUI(App):
             return '-'
 
     def _sync_api_models(self, names: list[str]) -> None:
-        """Select running Compose / replica-ready KubeAI endpoints; label proof."""
+        """Select running text endpoints for the LiteLLM-only API and Chat tabs."""
+        names = [n for n in names if self._protocol_for(n) in ('chat', 'completions')]
         self._api_models_wanted = names
+        self._ready_endpoints = names
+        try:
+            chat = cast('ChatPane', self.query_one('#section-chat'))
+        except NoMatches:
+            pass
+        else:
+            if chat.is_mounted:
+                chat.sync_models(names)
         if self._is_kube:
             self._update_kube_api_readiness(names)
         signature = (tuple(names), tuple(n in self._kube_verified for n in names) if self._is_kube else ())
@@ -1876,7 +2071,6 @@ class InferStackTUI(App):
             select = self.query_one('#api-model', Select)
         except NoMatches:
             return          # the API tab is not built yet; filled when it is
-        self._ready_endpoints = names
         self._api_select_signature = signature
         current = None if _select_is_blank(select.value) else select.value
         select.set_options([((n + (' (generation verified)' if n in self._kube_verified else
@@ -2792,6 +2986,14 @@ class InferStackTUI(App):
         # Only the docker sub-tabs gate polling; the top-level Dashboard/Settings
         # tabs fire this too — ignore those.
         if getattr(event.tabbed_content, 'id', None) == 'top':
+            if event.tabbed_content.active == 'tab-chat':
+                try:
+                    chat = cast('ChatPane', self.query_one('#section-chat'))
+                except NoMatches:
+                    pass  # lazy mount will initialize capabilities
+                else:
+                    if chat.is_mounted:
+                        chat.refresh_metadata()
             self.action_refresh()
             return
         if getattr(event.tabbed_content, 'id', None) != 'docker-tabs':
@@ -3062,6 +3264,7 @@ class InferStackTUI(App):
             'btn-evict-all': self.action_evict_all,
             'btn-suggest': self.action_suggest,
             'btn-browse-profiles': self.action_browse_profiles,
+            'btn-workloads': self.action_workloads,
             'btn-add-model': self.action_add_model,
             'btn-add-endpoint': self.action_add_endpoint,
             'btn-edit-endpoint': self.action_edit_endpoint,
@@ -3415,6 +3618,9 @@ class InferStackTUI(App):
         self._open_endpoint(name)
 
     def _open_endpoint(self, name: str) -> None:
+        if self._protocol_for(name) == 'speech':
+            self._refuse(f'{name} serves speech, not Open WebUI chat; use `infer-stack test {name}`')
+            return
         url = self._ui_url(name)
         if not url:
             self._refuse('no Open WebUI URL (compose backend only)')
@@ -3477,9 +3683,6 @@ class InferStackTUI(App):
         if not self.catalog_path:
             self._refuse('no catalog path — launch the TUI with a catalog to edit')
             return
-        if name in self._served_endpoints():
-            self._refuse(f'{name} is actively served — release it before editing')
-            return
         from .leasing.catalog_edit import load_catalog_source
         entry = load_catalog_source(self.catalog_path)['endpoints'].get(name, {})
         if 'external' in (entry or {}):
@@ -3506,9 +3709,21 @@ class InferStackTUI(App):
             self.call_from_thread(
                 self._report_error, f'endpoint editor for {name or "new endpoint"}', ex)
 
+    def _endpoint_edit_block_reason(self, name: str) -> str | None:
+        # Use the same protection rule as the CLI, including leases on
+        # another alias sharing this endpoint's deployment.
+        if self.controller.ledger.active_endpoint_leases(name):
+            return (f'{name} is actively served — release it before editing. '
+                    'Reopen Edit after release.')
+        return None
+
     def _show_endpoint_editor(
         self, name: str | None, entry: dict, inventory: dict[str, Any]
     ) -> None:
+        read_only_reason = (self._endpoint_edit_block_reason(name)
+                            if name is not None else None)
+        if read_only_reason:
+            self._status(read_only_reason, sticky_for=15.0)
         self.push_screen(
             _AddEndpointScreen(
                 sorted(self.catalog.models),
@@ -3516,6 +3731,7 @@ class InferStackTUI(App):
                 entry=entry,
                 inventory=inventory,
                 kubeai=self._is_kube,
+                read_only_reason=read_only_reason,
             ),
             self._on_add_endpoint,
         )
@@ -3531,7 +3747,8 @@ class InferStackTUI(App):
         """
         import shlex
 
-        from .leasing.launch import translate_legacy
+        from .leasing.launch import OPENAI_SERVER_ENGINES, translate_legacy
+        from .leasing import breeze
 
         base = dict(result.get('base_entry') or {})
         if base.get('runtime'):
@@ -3545,7 +3762,19 @@ class InferStackTUI(App):
         runtime: dict[str, Any] = (
             dict(base.get('runtime') or {}) if old_engine == engine else {}
         )
-        if engine == 'vllm':
+        if engine == breeze.ENGINE:
+            entry['protocol'] = breeze.PROTOCOL
+            entry.pop('host', None)
+            # Never fall through to the Ollama KEY=VALUE parser. The speech
+            # form owns typed runtime fields, including the imported paths.
+            if 'breeze_runtime' in result:
+                runtime = dict(result['breeze_runtime'])
+            placement = dict(result.get('placement', base.get('placement') or {}))
+            if placement:
+                entry['placement'] = placement
+            else:
+                entry.pop('placement', None)
+        elif engine in OPENAI_SERVER_ENGINES:
             entry.pop('host', None)
             keymap = {
                 'tensor_parallel': 'tensor_parallel_size',
@@ -3598,7 +3827,9 @@ class InferStackTUI(App):
             entry['runtime'] = runtime
         else:
             entry.pop('runtime', None)
-        if result.get('reclaim'):
+        if engine == breeze.ENGINE:
+            entry['reclaim'] = {'policy': 'stop'}
+        elif result.get('reclaim'):
             entry['reclaim'] = {'policy': result['reclaim']}
         else:
             entry.pop('reclaim', None)
@@ -3620,31 +3851,37 @@ class InferStackTUI(App):
                 write_catalog_source,
             )
             catalog_path = self._editable_catalog_path()
-            data = load_catalog_source(catalog_path)
-            name = result['name']
-            if not name:
-                name = next_indexed_name(
-                    data['endpoints'], slug_alias(result['model'])
-                )
-            old_entry = data['endpoints'].get(name)
             new_entry = self._endpoint_entry(result)
-            old_pin = (
-                (old_entry or {}).get('placement') or {}
-            ).get('gpu_indices')
-            new_pin = (new_entry.get('placement') or {}).get('gpu_indices')
-
+            ledger = self.controller.ledger
             stale: list[str] = []
-            if old_entry is not None and old_pin != new_pin:
-                _, deployments = self.controller.ledger.status(
-                    virtual_expiry=True
-                )
-                stale = [
-                    g.id for g in deployments
-                    if g.state == DeploymentState.IDLE and name in g.served
-                ]
-
-            data['endpoints'][name] = new_entry
-            write_catalog_source(catalog_path, data)  # validates before publication
+            # The editor may have opened before another process acquired the
+            # endpoint. Check again under the same authority transaction as
+            # the CLI; no UI callbacks or eviction while the lock is held.
+            with ledger.store.transaction():
+                data = load_catalog_source(catalog_path)
+                name = result['name']
+                if not name:
+                    name = next_indexed_name(
+                        data['endpoints'], slug_alias(result['model'])
+                    )
+                old_entry = data['endpoints'].get(name)
+                blocked = self._endpoint_edit_block_reason(name)
+                if not blocked:
+                    old_pin = (
+                        (old_entry or {}).get('placement') or {}
+                    ).get('gpu_indices')
+                    new_pin = (new_entry.get('placement') or {}).get('gpu_indices')
+                    if old_entry is not None and old_pin != new_pin:
+                        _, deployments = ledger.status(virtual_expiry=True)
+                        stale = [
+                            g.id for g in deployments
+                            if g.state == DeploymentState.IDLE and name in g.served
+                        ]
+                    data['endpoints'][name] = new_entry
+                    write_catalog_source(catalog_path, data)  # validates before publication
+            if blocked:
+                self.call_from_thread(self._refuse, blocked)
+                return
             self.call_from_thread(self._cli, cli.endpoint_add(
                 name, new_entry, force=old_entry is not None))
 
@@ -3709,6 +3946,70 @@ class InferStackTUI(App):
         data = load_catalog_source(catalog_path)
         data[section][name] = entry
         write_catalog_source(catalog_path, data)  # validates; raises on a bad write
+
+    def action_workloads(self) -> None:
+        from .leasing import ComposeBackend
+        if not isinstance(self.controller.backend, ComposeBackend):
+            self._refuse('standing workload switches require the local Compose backend')
+            return
+        self._reload_catalog_if_changed()
+        self.push_screen(_WorkloadScreen(self.catalog), self._on_workload_target)
+
+    def _on_workload_target(self, name: str | None) -> None:
+        if name is not None:
+            self._status(f'planning workload {name or "(clear)"}…')
+            self._prepare_workload(name)
+
+    def _workload_requests(self, name: str):
+        from .leasing import Catalog, breeze
+        catalog = Catalog.load(self.catalog_path) if self.catalog_path else self.catalog
+        requests = catalog.resolve_requests([name]) if name else []
+        if name and not requests:
+            raise ValueError(f'{name} has no managed endpoints; use Clear to release the slot')
+        for request in requests:
+            if request.engine == breeze.ENGINE:
+                breeze.check_assets(request)
+        return requests
+
+    @work(thread=True, exclusive=True, group='mutate')
+    def _prepare_workload(self, name: str) -> None:
+        from .leasing.workload import owner_for, snapshot, preflight_workload, switch_lock
+        try:
+            owner = owner_for('default')
+            with switch_lock(self.controller):
+                requests = self._workload_requests(name)
+                plan = snapshot(self.controller, owner, requests)
+                preflight_workload(self.controller, owner, requests, plan)
+            self.call_from_thread(self._confirm_workload, name, requests, plan)
+        except Exception as ex:
+            self.call_from_thread(self._refuse, f'workload preview failed: {_why(ex)}')
+
+    def _confirm_workload(self, name, requests, plan) -> None:
+        released = ', '.join(f'{ep} ({", ".join(ids)})' for ep, ids in plan.release.items())
+        message = (f'Switch default workload to {name or "(empty)"}?\n'
+                   f'Keep: {", ".join(plan.keep) or "none"}\n'
+                   f'Release: {released or "none"}\n'
+                   f'Acquire: {", ".join(plan.acquire) or "none"}\n'
+                   'Independent leases stay protected. A failed switch may be partial.')
+        self.push_screen(_ConfirmScreen(escape_markup(message), confirm_label='Switch'),
+                         lambda ok: self._apply_workload(name, requests, plan) if ok else None)
+
+    @work(thread=True, exclusive=True, group='mutate')
+    def _apply_workload(self, name, requests, plan) -> None:
+        from .leasing.workload import owner_for, snapshot, preflight_workload, switch_lock, switch_workload
+        try:
+            owner = owner_for('default')
+            with switch_lock(self.controller):
+                current = self._workload_requests(name)
+                if current != requests or snapshot(self.controller, owner, current) != plan:
+                    raise ValueError('catalog or workload changed after preview; preview again')
+                preflight_workload(self.controller, owner, current, plan)
+                result = switch_workload(self.controller, owner, current, plan)
+            cmd = ('switch', name) if name else ('clear',)
+            self.call_from_thread(self._cli, cli.command('workload', *cmd, '--yes'))
+            self._after_mutation('workload default: ' + (', '.join(result.keep) or '(empty)'))
+        except Exception as ex:
+            self._after_mutation(f'workload switch failed: {_why(ex)}; inspect leases and retry')
 
     def action_browse_profiles(self) -> None:
         if not self.catalog_path:
@@ -3779,7 +4080,7 @@ class InferStackTUI(App):
 
     def _discovery_inventory(self) -> tuple[dict, bool | str]:
         """Honor the active backend and its placement restrictions."""
-        from .hardware import detect_inventory
+        from .hardware import detect_inventory, host_memory_snapshot
         from .cli.commands_leasing import _resolve_skip_display
         from .cli.context import _filter_inventory_to_allowed
         from types import SimpleNamespace
@@ -3791,6 +4092,11 @@ class InferStackTUI(App):
         inventory = getattr(backend, 'inventory', None)
         if inventory is None:
             inventory = detect_inventory()
+        # GPU inventory is cached by Compose; available RAM is not a static
+        # hardware property. Refresh only real local inventories, not simulated
+        # inventories or cluster nodes.
+        if 'host_memory' in inventory:
+            inventory = {**inventory, 'host_memory': host_memory_snapshot()}
         inventory = _filter_inventory_to_allowed(inventory, getattr(backend, 'allowed_gpus', None))
         skip = _resolve_skip_display(SimpleNamespace(
             skip_display_gpus=getattr(backend, 'skip_display', None)))
@@ -3863,7 +4169,7 @@ class InferStackTUI(App):
         return requests
 
     def _protocol_for(self, model: str) -> str:
-        """OpenAI surface an endpoint is served on: 'chat' or 'completions'.
+        """OpenAI surface an endpoint is served on: chat, completions or speech.
 
         A completions-only model never answers a chat probe, so the API tab must
         hit the surface it is actually served on. Prefer the live deployment's
@@ -3909,6 +4215,8 @@ class InferStackTUI(App):
             raise
 
     def _api_chat(self, model: str, prompt: str) -> str:
+        if self._protocol_for(model) == 'speech':
+            raise ValueError(f'{model} serves speech; use infer-stack test {model}')
         base, key = self._litellm()
         if not base:
             raise RuntimeError('no LiteLLM gateway (needs the compose backend)')
@@ -3940,6 +4248,8 @@ class InferStackTUI(App):
         """
         import json as _json
 
+        if self._protocol_for(model) == 'speech':
+            return f'# speech endpoint: {cli.command("test", model)}'
         base, key = self._litellm()
         if not base:
             return '# acquire a model first — no LiteLLM gateway yet'

@@ -41,7 +41,9 @@ def test_auth_typed_mutations_and_live_token_rotation(api):
         remote.request('GET', '/v1/env')
     token.write_text('rotated-control-token')
     assert requests.get(url + '/v1/status', headers={'Authorization': 'Bearer private-control-token'}, timeout=5).status_code == 401
-    assert remote.request('GET', '/v1/status')['leases'][0]['owner'] == 'operator'
+    lease = remote.request('GET', '/v1/status')['leases'][0]
+    assert lease['owner'] == 'operator'
+    assert lease['created_at'] == lease['heartbeat_at'] > 0
     assert 'requests' not in json.dumps(done)
     audit = remote.request('GET', '/v1/audit?limit=2')
     assert len(audit) == 2 and audit[0]['state'] == 'queued'

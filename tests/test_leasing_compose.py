@@ -301,11 +301,12 @@ def test_inkling_suggestion_renders_llama_server_and_persistent_cache():
         {'index': 0, 'name': 'RTX 3090', 'memory_gib': 24, 'compute_cap': 8.6}]},
         include=[name])
     req = Catalog.from_dict(frag).resolve_endpoint(name).to_request()
-    deployment = vllm('grp-inkling', hf=req.spec['hf_model_id'], served=name)
-    deployment.spec['runtime'] = req.spec['runtime']
+    deployment = Deployment('grp-inkling', req.compat_key, req.engine, req.sharing,
+                            req.capacity, req.spec, {name: req.served},
+                            DeploymentState.LIVE, 0, 0)
     rc = render_compose([deployment], {'grp-inkling': [3]}, images=IMAGES,
                         ports=PORTS, state={**STATE, 'runtime': '/cache/runtime'})
-    svc = rc.compose['services'][vllm_service_name(deployment)]
+    svc = rc.compose['services'][f'llama-cpp-{name}']
     assert svc['image'] == 'ghcr.io/ggml-org/llama.cpp:server-cuda'
     assert svc['command'][svc['command'].index('--alias') + 1] == name
     assert svc['command'][svc['command'].index('--ctx-size') + 1] == '8192'
@@ -328,6 +329,11 @@ def test_suggested_hyperqwen_renders_what_the_old_recipe_did():
         '/cache/runtime/hyperqwen/qwen3.8-27b/models:/app/models',
         '/cache/runtime/hyperqwen/qwen3.8-27b/cache:/cache',
     ]
+
+
+def test_runtime_compose_init_reaches_the_engine_service():
+    svc = _hyperqwen_from_suggestion(compose={'init': True})
+    assert svc['init'] is True
 
 
 def test_the_long_context_profile_is_only_catalog_data():

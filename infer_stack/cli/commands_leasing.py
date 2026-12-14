@@ -10,10 +10,8 @@ the models it needs, block until ready, and release after:
     infer-stack acquire qwen-coder      # standing service (no --ttl)
     infer-stack leases                  # status of leases + deployments
 
-Until the Compose/KubeAI backends land, the default ``--backend null`` is a
-dry-run: the ledger does all the real bookkeeping (coalescing, demand, TTL) but
-nothing is actually served. This lets the whole surface — including env-file
-emission and the ``run`` wrapper — be exercised end to end without docker.
+With ``--backend null``, the ledger tracks coalescing, demand and TTL without
+serving endpoints. This lets the leasing CLI exercise the ledger without Docker.
 """
 
 from __future__ import annotations
@@ -22,6 +20,7 @@ import json
 import os
 import shlex
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import kwconf as kw
@@ -223,6 +222,36 @@ def _resolve_assume_yes(config, *, interactive: bool) -> bool:
     return not (answerable and sys.stdout.isatty())
 
 
+def _resolve_gateway_images() -> dict[str, str]:
+    """Optional host setting, captured by the existing recovery profile.
+
+    Leave other infrastructure and per-endpoint engine images alone. A YAML
+    null restores the bundled pin without requiring a config-file edit.
+    """
+    from ..paths import get_setting
+
+    image = get_setting('litellm_image')
+    if image is None:
+        return {}
+    if not isinstance(image, str) or not image.strip():
+        raise SystemExit('litellm_image must be a nonempty image reference or null')
+    return {'litellm': image.strip()}
+
+
+def _resolve_anthropic_transport() -> str:
+    from ..paths import get_setting
+    from ..leasing.profile import (
+        ANTHROPIC_TRANSPORT_KEY, ANTHROPIC_TRANSPORTS, DEFAULT_ANTHROPIC_TRANSPORT,
+    )
+
+    value = get_setting(ANTHROPIC_TRANSPORT_KEY)
+    if value is None:
+        return DEFAULT_ANTHROPIC_TRANSPORT
+    if value not in ANTHROPIC_TRANSPORTS:
+        raise SystemExit(f'{ANTHROPIC_TRANSPORT_KEY} must be auto, chat-completions, or null')
+    return value
+
+
 def _make_backend(config, *, interactive: bool = False):
     from ..paths import get_setting
 
@@ -245,6 +274,7 @@ def _make_backend(config, *, interactive: bool = False):
     if name in (None, '', 'null', 'dry-run'):
         return NullBackend()
     if name == 'compose':
+        images = _resolve_gateway_images()
         rp_enabled, rp_port, rp_config = _resolve_reverse_proxy(config)
         # Best-effort catalog so the LiteLLM gateway gets a static superset route
         # table (one route per catalog endpoint) and is never recreated as models
@@ -257,6 +287,8 @@ def _make_backend(config, *, interactive: bool = False):
             catalog = None  # no catalog -> legacy per-deployment gateway config
         return ComposeBackend(
             state_dir=data_root() / 'leasing' / 'compose',
+            images=images,
+            anthropic_transport=_resolve_anthropic_transport(),
             # None => the backend detects lazily on first placement, so no verb
             # (and especially not the TUI's first frame) blocks on the
             # nvidia-smi subprocess at construction time.
@@ -277,12 +309,15 @@ def _make_backend(config, *, interactive: bool = False):
 
         def make_gateway(placement: str):
             """The LiteLLM front door for a placement: 'host' or 'cluster'."""
+            images = _resolve_gateway_images()
             if placement == 'cluster':
                 from ..backends.kubeai import _default_kubectl_run
                 from ..backends.kubeai_gateway import DEFAULT_NODE_PORT, ClusterGateway
 
                 return ClusterGateway(
                     state_dir=data_root() / 'leasing' / 'kubeai-cluster-gateway',
+                    images=images,
+                    anthropic_transport=_resolve_anthropic_transport(),
                     namespace=get_setting('kubeai_namespace') or 'kubeai',
                     kubeconfig=get_setting('kubeconfig') or None,
                     run=_default_kubectl_run,
@@ -300,6 +335,8 @@ def _make_backend(config, *, interactive: bool = False):
             rp_enabled, rp_port, rp_config = _resolve_reverse_proxy(config)
             return ComposeBackend(
                 state_dir=data_root() / 'leasing' / 'kubeai-gateway',
+                images=images,
+                anthropic_transport=_resolve_anthropic_transport(),
                 inventory={'gpu_count': 0, 'gpus': []},
                 project='infer-stack-gateway',
                 litellm=True,
@@ -338,22 +375,27 @@ def _make_backend(config, *, interactive: bool = False):
 
 def _open_controller(config, *, interactive: bool = False) -> Controller:
     from .._log import configure_logging
-    from ..paths import get_setting
 
     from .remote import server_url
     if getattr(config, '__command__', None) != 'server' and server_url(config):
         raise SystemExit('This verb does not yet support remote control; no local ledger was opened')
     configure_logging()  # narrate the leasing verbs (stderr); off the help path
+    ledger = _open_ledger(config)
+    return Controller(ledger, _make_backend(config, interactive=interactive))
+
+
+def _open_ledger(config) -> Ledger:
+    """Select the serving authority's store without initializing a backend."""
+    from ..paths import get_setting
+
     _apply_path_overrides(config)
-    ledger_path = config.ledger or str(default_ledger_path())
+    ledger_path = getattr(config, 'ledger', None) or str(default_ledger_path())
     dsn_file = getattr(config, 'postgres_dsn_file', None) or get_setting('postgres_dsn_file')
     if dsn_file:
         from ..control.http import private_text
         from ..leasing.postgres import PostgresStore
-        ledger = Ledger(PostgresStore(private_text(dsn_file)))
-    else:
-        ledger = Ledger(SqliteStore(ledger_path))
-    return Controller(ledger, _make_backend(config, interactive=interactive))
+        return Ledger(PostgresStore(private_text(dsn_file)))
+    return Ledger(SqliteStore(ledger_path))
 
 
 def _catalog_path(config) -> Path:
@@ -725,6 +767,9 @@ def _emit_acquire(config, controller, outcome) -> int:
                 print(f'    pending: {endpoint} ({gid})')
             for hint in _oom_hints(controller, outcome):
                 print(f'    {hint}')
+        for connection in descriptor.get('endpoint_connections', {}).values():
+            print(f"  speech: {connection['base_url']} model={connection['model']}")
+            break
         _print_front_door(controller.backend.connection_info())
         if config.env_file:
             print(f'  env-file: {config.env_file}')
@@ -2206,6 +2251,13 @@ class RunCLI(_LeasingCommonMixin):
                 controller.release(result.lease.id)
 
 
+def _lease_created(timestamp: float) -> str:
+    """Render the original lease creation time in UTC."""
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime(
+        '%Y-%m-%dT%H:%M:%SZ'
+    )
+
+
 def _lease_ttl(le, now: float | None = None) -> str:
     """Time left on a lease, for a person: ``1h59m``, ``12m``, ``expired``.
 
@@ -2283,7 +2335,8 @@ def _print_leases_plain(leases, deployments, observed, assignments) -> None:
     for le in leases:
         print(
             f'  {le.id}  owner={le.owner}  state={le.state}  '
-            f'ttl={_lease_ttl(le)}  endpoints={",".join(le.endpoints) or "-"}'
+            f'ttl={_lease_ttl(le)}  created={_lease_created(le.created_at)}  '
+            f'endpoints={",".join(le.endpoints) or "-"}'
         )
     print('deployments:')
     if not deployments:
@@ -2319,12 +2372,14 @@ def _print_leases_rich(leases, deployments, observed, assignments, console) -> N
         lt.add_column('owner')
         lt.add_column('state')
         lt.add_column('ttl', style='dim')
+        lt.add_column('created (UTC)', style='dim', no_wrap=True)
         lt.add_column('endpoints', style='magenta', overflow='fold')
         for le in leases:
             lt.add_row(
                 le.id, le.owner,
                 Text(str(le.state), style=state_style(le.state)),
-                _lease_ttl(le), ','.join(le.endpoints) or '-',
+                _lease_ttl(le), _lease_created(le.created_at),
+                ','.join(le.endpoints) or '-',
             )
         console.print(lt)
 
@@ -2358,10 +2413,12 @@ def _print_leases_rich(leases, deployments, observed, assignments, console) -> N
 class LeasesCLI(_LeasingCommonMixin):
     """Show current leases and deployments (the leasing-model status).
 
-    Two tables. **leases** are who asked for what (id, owner, state, ttl,
-    endpoints). **deployments** are the actual deployments behind them — one deployment is
-    one model in one container (it may serve several endpoint aliases). For each
-    deployment:
+    The leases table shows each lease's original creation time in UTC, oldest
+    first. JSON also includes the last acquisition or renewal as
+    ``heartbeat_at``. Both JSON timestamps are Unix seconds.
+
+    The deployments table lists the models behind the leases. Each deployment
+    can serve several endpoint aliases.
 
     \b
       state    what the ledger *wants* — live / idle / stopped
@@ -2405,6 +2462,8 @@ class LeasesCLI(_LeasingCommonMixin):
                                 'owner': le.owner,
                                 'state': le.state,
                                 'endpoints': le.endpoints,
+                                'created_at': le.created_at,
+                                'heartbeat_at': le.heartbeat_at,
                                 'expires_at': le.expires_at,
                             }
                             for le in leases
@@ -2459,7 +2518,8 @@ def _print_health(health: dict) -> None:
                      '(`infer-stack gc --orphans`)')
     if health.get('profile_drift'):
         lines.append('settings differ from the active recovery snapshot: '
-                     + ', '.join(health['profile_drift']))
+                     + ', '.join(health['profile_drift'])
+                     + ' (`infer-stack config status` explains pending settings)')
     for lease_id in health.get('expired_unswept') or []:
         lines.append(f'expired (not yet reclaimed): {lease_id}')
     if lines:
@@ -2580,10 +2640,12 @@ class TestCLI(_PathOverridesMixin):
     name = kw.Value(
         None, position=1, type=str, help='Endpoint alias to test (e.g. chat).'
     )
-    prompt = kw.Value(
-        'Reply with the single word: ready.', type=str, help='Prompt to send.'
-    )
-    max_tokens = kw.Value(32, type=int)
+    prompt = kw.Value(None, type=str, help='Prompt to send (defaults to a small smoke test).')
+    max_tokens = kw.Value(None, type=int, help='Output budget (default 32 for text, 512 for images).')
+    image = kw.Value(None, type=str, help='Send a local PNG, JPEG or WebP image.')
+    vision = kw.Value(False, isflag=True, help='Check recognition of two generated images with distinct known answers.')
+    expect = kw.Value(None, type=str, help='With --image, require this exact answer (case-insensitive).')
+    effort = kw.Value(None, type=str, help='Optional per-request reasoning_effort.')
     timeout = kw.Value(60, type=float, help='Request timeout (s).')
     base_url = kw.Value(
         None, type=str, help='Override the gateway base URL (…/v1).'
@@ -2593,7 +2655,7 @@ class TestCLI(_PathOverridesMixin):
     )
     json = kw.Value(False, isflag=True, help='Emit JSON instead of text.')
     protocol = kw.Value(
-        None, type=str, choices=['chat', 'completions'],
+        None, type=str, choices=['chat', 'completions', 'speech'],
         help="Which surface to hit. Default: the endpoint's declared "
              '`protocol` from the catalog, falling back to chat.',
     )
@@ -2616,6 +2678,26 @@ class TestCLI(_PathOverridesMixin):
         # correctly 404s a surface it does not serve.
         protocol = config.protocol or _endpoint_protocol(config, config.name)
 
+        if config.vision and config.image is not None:
+            raise SystemExit('test: choose --vision or --image, not both')
+        if config.expect is not None and config.image is None:
+            raise SystemExit('test: --expect requires --image')
+        if config.vision and config.prompt is not None:
+            raise SystemExit('test: --vision uses its own fixed recognition prompt; use --image for custom prompts')
+        if config.effort is not None and protocol != 'chat':
+            raise SystemExit('test: --effort requires the chat protocol')
+        if config.max_tokens is not None and config.max_tokens < 1:
+            raise SystemExit('test: max_tokens must be positive')
+        if config.vision or config.image is not None:
+            if protocol != 'chat':
+                raise SystemExit('test: images require the chat protocol')
+            return cls._vision_test(config)
+
+        if protocol == 'speech':
+            return cls._speech_test(config)
+
+        prompt = config.prompt if config.prompt is not None else 'Reply with the single word: ready.'
+        max_tokens = config.max_tokens if config.max_tokens is not None else 32
         base_url, key = _front_door(config)
         headers = {'Content-Type': 'application/json'}
         if key:
@@ -2624,16 +2706,18 @@ class TestCLI(_PathOverridesMixin):
             url = f'{base_url}/completions'
             payload = {
                 'model': config.name,
-                'prompt': config.prompt,
-                'max_tokens': int(config.max_tokens),
+                'prompt': prompt,
+                'max_tokens': int(max_tokens),
             }
         else:
             url = f'{base_url}/chat/completions'
             payload = {
                 'model': config.name,
-                'messages': [{'role': 'user', 'content': config.prompt}],
-                'max_tokens': int(config.max_tokens),
+                'messages': [{'role': 'user', 'content': prompt}],
+                'max_tokens': int(max_tokens),
             }
+        if config.effort is not None:
+            payload['reasoning_effort'] = config.effort
         t0 = time.monotonic()
         try:
             resp = requests.post(
@@ -2671,6 +2755,75 @@ class TestCLI(_PathOverridesMixin):
             print(f'{config.name}: ok ({dt:.2f}s) {reply!r}')
         return 0
 
+    @classmethod
+    def _speech_test(cls, config):
+        import io
+        import time
+        import wave
+        import requests
+        from ..leasing import breeze
+        if config.max_tokens is not None:
+            raise SystemExit('test: --max-tokens is not a speech parameter')
+        # Read the endpoint's configured connection, not a fixed host port.
+        ep = _catalog_endpoint(config, config.name)
+        runtime = ep.runtime if ep is not None and ep.engine == breeze.ENGINE else {}
+        rt = breeze.runtime_settings(runtime)
+        if config.port is not None:
+            rt['port'] = config.port
+        base = (config.base_url or breeze.base_url(rt)).rstrip('/')
+        start = time.monotonic()
+        try:
+            discovery = requests.get(base + '/audio/voices', timeout=float(config.timeout))
+            discovery.raise_for_status()
+            voices = discovery.json()
+            voice = voices['default_voice']
+            model = next((row['model'] for row in voices.get('data', [])
+                          if row.get('id') == voice and row.get('model')), rt['model_alias'])
+            response = requests.post(base + '/audio/speech', json={
+                'model': model, 'voice': voice, 'input': config.prompt or 'Ready.',
+                'response_format': 'wav'}, timeout=float(config.timeout))
+            response.raise_for_status()
+            with wave.open(io.BytesIO(response.content)) as audio:
+                frames = audio.getnframes()
+                duration = frames / audio.getframerate()
+                if frames <= 0 or not audio.readframes(1):
+                    raise ValueError('empty audio')
+        except (requests.RequestException, wave.Error, EOFError, ValueError, KeyError, TypeError) as ex:
+            return _test_fail(config, base, str(ex))
+        result = {'endpoint': config.name, 'ok': True, 'seconds': round(time.monotonic() - start, 3),
+                  'audio_seconds': round(duration, 3), 'bytes': len(response.content)}
+        print(json.dumps(result, indent=2) if config.json else
+              f'{config.name}: ok ({result["seconds"]}s, {result["audio_seconds"]}s of WAV audio)')
+        return 0
+
+    @classmethod
+    def _vision_test(cls, config):
+        from ..vision import ImageInput, VISION_QUESTION, probe_image, solid_color
+
+        try:
+            if config.vision:
+                cases = [(solid_color(color), VISION_QUESTION, color) for color in ('red', 'blue')]
+            else:
+                cases = [(ImageInput.load(config.image),
+                          config.prompt if config.prompt is not None else 'Describe this image.', config.expect)]
+        except (OSError, ValueError) as ex:
+            raise SystemExit(f'test: could not read image: {ex}') from None
+        base_url, key = _front_door(config)
+        results = [probe_image(base_url, key, config.name, image, prompt,
+                               expected=expected, max_tokens=config.max_tokens or 512,
+                               timeout=float(config.timeout), effort=config.effort)
+                   for image, prompt, expected in cases]
+        ok = all(row['ok'] for row in results)
+        if config.json:
+            print(json.dumps({'endpoint': config.name, 'ok': ok, 'vision': results}, indent=2))
+        else:
+            for row in results:
+                state = 'ok' if row['ok'] else 'FAILED'
+                expected = f' (expected {row["expected"]!r})' if row['expected'] is not None else ''
+                print(f'{config.name}: vision {state} ({row["seconds"]:.2f}s){expected} '
+                      f'{row.get("reply", "")!r} {row.get("reason", "")}'.rstrip())
+        return 0 if ok else 1
+
 
 def _endpoint_protocol(config, name: str) -> str:
     """The endpoint's declared protocol, or 'chat' when it cannot be resolved.
@@ -2684,15 +2837,16 @@ def _endpoint_protocol(config, name: str) -> str:
     could read different catalogs on the same machine and ``test`` would probe
     the wrong API surface for an endpoint it had resolved from the other one.
     """
+    return getattr(_catalog_endpoint(config, name), 'protocol', None) or 'chat'
+
+
+def _catalog_endpoint(config, name):
     try:
         from ..leasing import Catalog
         path = _catalog_path(config)
-        if not path.exists():
-            return 'chat'
-        ep = Catalog.load(path).endpoints.get(name)
-        return getattr(ep, 'protocol', None) or 'chat'
+        return Catalog.load(path).endpoints.get(name) if path.exists() else None
     except Exception:  # noqa: BLE001 - a diagnostic must not fail on lookup
-        return 'chat'
+        return None
 
 
 def _test_fail(config, base_url: str, reason: str) -> int:
@@ -2875,16 +3029,20 @@ def _live_endpoints(controller) -> set[str]:
 
 
 def _route_engine(route) -> str:
-    """The ``engine`` column ``routes list --json`` has always had: ``vllm``
-    or ``ollama`` for an engine this project runs, ``upstream`` for a
-    server it does not (a KubeAI cluster), ``external`` for an external
-    endpoint."""
-    from ..leasing.naming import VLLM_CONTAINER_PORT, vllm_service_name_for
+    """The serving engine of a managed route, or the kind of remote target."""
+    from urllib.parse import urlsplit
+
+    from ..leasing.launch import LLAMA_CPP
+    from ..leasing.naming import VLLM_CONTAINER_PORT, openai_service_name_for, vllm_service_name_for
 
     if route.kind == 'ollama':
         return 'ollama'
     if route.origin in ('external', 'upstream'):
         return route.origin
+    llama_host = openai_service_name_for(route.model, LLAMA_CPP)
+    host = urlsplit(route.api_base).hostname or ''
+    if host == llama_host or (route.origin == 'deployment' and host.startswith(f'{llama_host}-')):
+        return LLAMA_CPP
     ours = f'http://{vllm_service_name_for(route.model)}:{VLLM_CONTAINER_PORT}/v1'
     return 'vllm' if route.api_base == ours or route.origin == 'deployment' else 'upstream'
 
@@ -2928,6 +3086,10 @@ class RoutesListCLI(_LeasingCommonMixin):
             'target': r.model,
             'upstream': r.api_base,
             'live': r.alias in live,
+            **({'max_output_tokens': r.max_output_tokens}
+               if r.max_output_tokens is not None else {}),
+            **({'supports_vision': r.supports_vision}
+               if r.supports_vision is not None else {}),
         } for r in routes]
 
         if config.json:
@@ -2946,6 +3108,10 @@ class RoutesListCLI(_LeasingCommonMixin):
             print(
                 f'  [{flag}] {r["name"]:<28} {r["origin"]:<10} '
                 f'{r["target"]:<24} -> {r["upstream"]}'
+                + (f' (max output {r["max_output_tokens"]})'
+                   if 'max_output_tokens' in r else '')
+                + (f' (vision {str(r["supports_vision"]).lower()})'
+                   if 'supports_vision' in r else '')
             )
         return 0
 
@@ -3092,6 +3258,109 @@ class RoutesSeedCLI(_ApprovalMixin):
                   + (f': {", ".join(sorted(done.added) + updated)}'
                      if done.added or updated else ''))
         return 3 if rec.publication_pending else 0
+
+
+class ConfigStatusCLI(_LeasingCommonMixin):
+    """Show configured versus effective gateway settings and deferred settings."""
+
+    __command__ = 'status'
+    json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        config = cls.cli(argv=argv, data=kwargs)
+        status = _open_controller(config).config_status()
+        if config.json:
+            print(json.dumps(status, indent=2))
+            return 0
+        print('LiteLLM image:')
+        print(f'  configured: {status["configured_image"] or "(no managed gateway)"}')
+        print(f'  effective:  {status["effective_image"] or "(none published)"}')
+        print('Anthropic Messages transport:')
+        print(f'  configured: {status["configured_anthropic_transport"] or "(no managed gateway)"}')
+        print(f'  effective:  {status["effective_anthropic_transport"] or "(none published)"}')
+        if not status['published']:
+            print('  no active recovery profile; the next acquire or stack up adopts settings')
+        elif status['publication_pending']:
+            print('  publication pending; run `infer-stack apply` to retry it')
+            if status['gateway_settings_change']:
+                force = ' --force' if status['active_leases'] else ''
+                print(f'  to replace pending gateway settings: `infer-stack config apply --replace-pending{force}`')
+        elif status['blocked']:
+            print(f'  cannot apply gateway settings: {status["blocked"]}')
+        elif status['gateway_settings_change']:
+            force = ' --force' if status['active_leases'] else ''
+            print(f'  gateway setting change pending: `infer-stack config apply{force}`')
+            print('  gateway restart; loaded models and leases retained in a healthy stack')
+        else:
+            print('  gateway configuration is up to date')
+        if status['other_settings']:
+            print('Other deferred render settings: ' + ', '.join(status['other_settings']))
+            print('  adopted by acquire at quiescence, not by the gateway settings update')
+        print(f'Active leases: {status["active_leases"]}')
+        print('Effective means the published render configuration, not runtime health.')
+        return 0
+
+
+class ConfigApplyCLI(_ApprovalMixin):
+    """Apply configured LiteLLM settings without unloading healthy models.
+
+    Only the image and Anthropic transport are adopted; other settings and catalog definitions follow
+    their usual lifecycle. The gateway restarts, so in-flight requests may be
+    interrupted. --force explicitly permits this with active leases.
+    """
+
+    __command__ = 'apply'
+    force = kw.Value(False, isflag=True, help='Allow a gateway restart with active leases.')
+    replace_pending = kw.Value(
+        False, isflag=True, alias=['replace-pending'],
+        help='Re-approve and apply the entire pending publication with different gateway settings.',
+    )
+    wait = kw.Value(True, isflag=True, help='Wait for the gateway to accept its key.')
+    json = kw.Value(False, isflag=True, help='Emit a credential-free JSON report.')
+
+    @classmethod
+    def main(cls, argv=True, **kwargs):
+        from ..leasing.backend import ConvergeAborted
+        from ..leasing.profile import ProfileMismatch
+
+        config = cls.cli(argv=argv, data=kwargs)
+        controller = _open_controller(config, interactive=True)
+        try:
+            rec = controller.apply_gateway_settings(
+                force=bool(config.force), replace_pending=bool(config.replace_pending),
+            )
+        except ProfileMismatch as ex:
+            raise SystemExit(f'config apply: {ex}') from ex
+        except ConvergeAborted as ex:
+            raise SystemExit('aborted: render declined; inspect infer-stack config status') from ex
+        status = controller.config_status()
+        ready = None
+        if rec is not None and not rec.publication_pending and config.wait:
+            front = controller.backend.front_door()
+            if front is not None:
+                ready = front.gateway_accepts(front.master_key(), wait=60.0) is True
+        if config.json:
+            print(json.dumps({**status, 'changed': rec is not None, 'ready': ready}, indent=2))
+        else:
+            if rec is None:
+                print('No gateway setting change needed.' if status['published'] else
+                      'No active profile; the next acquire or stack up adopts settings.')
+            elif rec.publication_pending:
+                print('Gateway settings published, runtime apply pending; retry `infer-stack apply`.')
+            else:
+                print(f'Applied LiteLLM image: {status["effective_image"]}')
+                print(f'Anthropic Messages transport: {status["effective_anthropic_transport"]}')
+                if ready is True:
+                    print('Gateway accepts the managed key.')
+                elif ready is False:
+                    print('Gateway not ready; check `infer-stack status` and gateway logs, '
+                          'or restore the previous gateway settings and run `config apply` again.')
+            if status['other_settings']:
+                print('Other deferred settings unchanged: ' + ', '.join(status['other_settings']))
+        if rec is not None and rec.publication_pending:
+            return 3
+        return 2 if ready is False else 0
 
 
 class ConfigPublishCLI(_ApprovalMixin):

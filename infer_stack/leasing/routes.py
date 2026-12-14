@@ -68,6 +68,8 @@ class GatewayRoute:
     origin: str = field(default='catalog', compare=False)
     max_input_tokens: int | None = None
     reasoning_efforts: tuple[str, ...] = ()
+    max_output_tokens: int | None = None
+    supports_vision: bool | None = None
 
     def entry(self) -> dict[str, Any]:
         """The LiteLLM entry: a static ``model_list`` item, or with a
@@ -76,8 +78,11 @@ class GatewayRoute:
         ``model_info`` carries the managed id and the advertised context
         window. The window is ``max_input_tokens`` (the total sequence
         budget the upstream was started with), never a ``litellm_params``
-        ``max_tokens`` (that would change request defaults) and never
-        ``max_output_tokens`` (a completion cap is prompt-dependent).
+        ``max_tokens`` (that would change request defaults). An explicitly
+        configured ``max_output_tokens`` is a separate client completion
+        ceiling, not a promise of available context space for every prompt.
+        The ownership marker lets dynamic reconciliation distinguish removing
+        our override from metadata synthesized by LiteLLM.
         """
         params: dict[str, Any] = {'model': f'{self.kind}/{self.model}',
                                   'api_base': self.api_base}
@@ -97,8 +102,18 @@ class GatewayRoute:
                 model_info['infer_stack_key_env'] = self.key_env
         if self.max_input_tokens is not None:
             model_info['max_input_tokens'] = self.max_input_tokens
+        if self.max_output_tokens is not None:
+            model_info['max_output_tokens'] = self.max_output_tokens
+            model_info['infer_stack_max_output_tokens'] = self.max_output_tokens
+        if self.supports_vision is not None:
+            model_info['supports_vision'] = self.supports_vision
+            model_info['infer_stack_supports_vision'] = self.supports_vision
         if self.reasoning_efforts:
             model_info['supports_reasoning'] = True
+            # This native-level declaration also opts into LiteLLM's
+            # deployment-specific rounding (up by default on the bundled
+            # image). Keep the actual levels, not the normalized client set.
+            # Older image overrides may only advertise/forward these levels.
             model_info['reasoning_effort_levels'] = list(self.reasoning_efforts)
         if model_info:
             entry['model_info'] = model_info
@@ -107,7 +122,11 @@ class GatewayRoute:
     def describe(self) -> str:
         """``kind/model -> api_base`` (and the key's name), for people."""
         key = f' (key ${self.key_env})' if self.key_env else ''
-        return f'{self.kind}/{self.model} -> {self.api_base}{key}'
+        budget = (f' (max output {self.max_output_tokens})'
+                  if self.max_output_tokens is not None else '')
+        vision = (f' (vision {str(self.supports_vision).lower()})'
+                  if self.supports_vision is not None else '')
+        return f'{self.kind}/{self.model} -> {self.api_base}{key}{budget}{vision}'
 
 
 def route_table(*layers: Iterable[GatewayRoute]) -> list[GatewayRoute]:

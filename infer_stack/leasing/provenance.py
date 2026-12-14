@@ -12,9 +12,26 @@ import re
 from typing import Any
 
 from .endpoints import ExternalTarget
-from .launch import VLLM_DEFAULTS
+from .launch import OPENAI_SERVER_ENGINES, VLLM_DEFAULTS
 
 SCHEMA = 'infer-stack-serving-provenance/1'
+
+_VLLM_KV_CACHE_DTYPES = {
+    'auto', 'bfloat16', 'float16', 'fp8', 'fp8_e4m3', 'fp8_e5m2',
+    'fp8_inc', 'fp8_ds_mla', 'nvfp4',
+}
+
+
+def _configured_properties(engine: str, extra_args: list[str]) -> dict[str, Any]:
+    """Select public scientific launch settings without exposing arbitrary arguments."""
+    if engine != 'vllm':
+        return {}
+    value = None
+    for index, argument in enumerate(extra_args):
+        flag, separator, inline = str(argument).partition('=')
+        if flag == '--kv-cache-dtype':
+            value = inline if separator else next(iter(extra_args[index + 1:index + 2]), None)
+    return {'kv_cache_dtype': value if value in _VLLM_KV_CACHE_DTYPES else None}
 
 
 def _digest(value):
@@ -36,7 +53,7 @@ def managed_provenance(engine: str, spec: dict[str, Any], served: dict[str, Any]
     aliases, ports and credentials used by the gateway are not model identity.
     """
     runtime: dict[str, Any] = {
-        **(VLLM_DEFAULTS if engine == 'vllm' else {}),
+        **(VLLM_DEFAULTS if engine in OPENAI_SERVER_ENGINES else {}),
         **spec.get('runtime', {}),
     }
     revision = spec.get('revision')
@@ -68,7 +85,10 @@ def managed_provenance(engine: str, spec: dict[str, Any], served: dict[str, Any]
         'protocol': served.get('protocol', 'chat'),
         'runtime_digest': _digest(runtime),
     }
-    return _envelope(payload, reasons)
+    # Expose an additive readout of options already covered by runtime_digest.
+    # The v1 payload and digest stay stable for existing native result stores.
+    return {**_envelope(payload, reasons),
+            'configured': _configured_properties(engine, args)}
 
 
 def endpoint_provenance(endpoint):

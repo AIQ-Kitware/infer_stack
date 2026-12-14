@@ -75,6 +75,17 @@ ad-hoc deployment) and a genuinely changed endpoint definition.
 Both commit under the host-wide publication lock, like any desired-state
 change.
 
+### Client completion metadata
+
+An explicit `max_output_tokens` on a managed OpenAI-compatible endpoint is
+advertised beside `max_input_tokens` in `model_info`; it does not set a
+`litellm_params.max_tokens` default. The output budget follows the alias across
+static and dynamic routes, coalesced deployments, KubeAI and registry rows.
+The additional `infer_stack_max_output_tokens` metadata identifies our own
+override in dynamic reconciliation: a change or removal is drift, whereas a
+LiteLLM-synthesized value for an unconfigured route is ignored. See
+[the catalog reference](catalog.md#advertise-a-client-completion-budget).
+
 ### Upgrading
 
 The published union and the registry are read as they are. A registry an

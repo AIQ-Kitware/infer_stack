@@ -23,26 +23,39 @@ import yaml
 from ..config import PINNED_IMAGES
 from ..config import DEFAULT_PORTS
 from ..env_utils import ensure_secret, parse_env_file, write_env_file
+from ..vision import declared_vision, projector_disabled
 from .backend import ConnectionInfo, ConvergeScaffold
 from .endpoints import ExternalTarget
-from .launch import effective_max_model_len
+from .launch import OPENAI_SERVER_ENGINES, effective_max_model_len
 from .models import Deployment, served_name
 from .naming import (
     OLLAMA_CONTAINER_PORT,
     VLLM_CONTAINER_PORT,
     ollama_service_name,
     ollama_service_name_for,
-    vllm_service_name,
-    vllm_service_name_for,
+    openai_service_name,
+    openai_service_name_for,
 )
 from .residency import ENGINE_LABEL
 from .profile import ProfileMismatch
 from .routes import GatewayRoute, route_table
+from .reasoning import deployment_declared_efforts, parse_efforts
 
 LITELLM_CONTAINER_PORT = 4000
 LITELLM_CONFIG_FILENAME = 'litellm_config.yaml'
 LITELLM_SERVICE = 'litellm'
 API_KEY_ENV = 'LITELLM_MASTER_KEY'
+ANTHROPIC_CHAT_ENV = 'LITELLM_USE_CHAT_COMPLETIONS_URL_FOR_ANTHROPIC_MESSAGES'
+
+
+def anthropic_transport_env(transport: str) -> dict[str, str]:
+    """Use LiteLLM's own Messages translation switch, not request middleware."""
+    if transport == 'auto':
+        return {}
+    if transport == 'chat-completions':
+        return {ANTHROPIC_CHAT_ENV: 'true'}
+    raise ValueError(f'invalid Anthropic transport: {transport!r}')
+
 # The key LiteLLM encrypts credentials stored in its database with. Unset, it
 # uses the master key -- so rotating the master key would make every
 # DB-stored route undecryptable. `set_master_key` pins it to the pre-rotation
@@ -79,18 +92,27 @@ ROUTE_RECONCILE_BOOTSTRAP_S = 180.0
 ROUTE_RECONCILE_STEADY_S = 20.0
 
 
-def compose_catalog_route(alias: str, request: Any) -> GatewayRoute | None:
+def compose_catalog_route(alias: str, request: Any, *,
+                          discovered_efforts: dict[str, tuple[str, ...]] | None = None,
+                          ) -> GatewayRoute | None:
     """Where a Compose front door sends a managed catalog endpoint: the
     engine service its served name determines (the same one every
-    deployment of it gets without ``--dedicated``). A vLLM route advertises
+    deployment of it gets without ``--dedicated``). An OpenAI-compatible route advertises
     the endpoint's effective ``max_model_len`` contract, so clients read the
     managed context window from the gateway rather than guessing."""
-    if request.engine == 'vllm':
+    if request.engine in OPENAI_SERVER_ENGINES:
         served = request.served.get('served_model_name') or alias
+        service = openai_service_name_for(served, request.engine)
+        levels = tuple(request.served.get('reasoning_efforts') or ())
+        if (not levels and request.engine == 'llama.cpp'
+                and request.served.get('protocol', 'chat') == 'chat'):
+            levels = (discovered_efforts or {}).get(request.compat_key, ())
         return GatewayRoute(alias, 'openai', served,
-                            f'http://{vllm_service_name_for(served)}:{VLLM_CONTAINER_PORT}/v1',
+                            f'http://{service}:{VLLM_CONTAINER_PORT}/v1',
                             max_input_tokens=effective_max_model_len(request.spec.get('runtime')),
-                            reasoning_efforts=tuple(request.served.get('reasoning_efforts') or ()))
+                            reasoning_efforts=levels,
+                            max_output_tokens=request.served.get('max_output_tokens'),
+                            supports_vision=declared_vision(request.served.get('supports_vision')))
     if request.engine == 'ollama':
         host = request.spec.get('host') or request.host
         tag = request.served.get('model') or alias
@@ -120,11 +142,58 @@ def deployment_route_max_input_tokens(
     if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
         try:
             request = catalog.resolve_endpoint(endpoint).to_request()
-            if request.engine == 'vllm':
+            if request.engine in OPENAI_SERVER_ENGINES:
                 return effective_max_model_len(request.spec.get('runtime'))
         except Exception:  # noqa: BLE001 - route rendering must survive a bad catalog row
             pass
     return effective_max_model_len(deployment.spec.get('runtime'))
+
+
+def _output_limit(value: Any) -> int | None:
+    """Read optional metadata from a legacy or hand-edited persisted row."""
+    return value if type(value) is int and value > 0 else None
+
+
+def deployment_route_max_output_tokens(
+    deployment: Deployment, endpoint: str, *, catalog: Any = None,
+) -> int | None:
+    """Use the published alias policy, including removal of an override.
+
+    Unlike runtime capacity this field is metadata only. The current catalog
+    wins over the acquisition-time served payload, just as for declared
+    reasoning effort. Ad-hoc aliases retain their own persisted declaration.
+    """
+    if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
+        return _output_limit(catalog.endpoints[endpoint].max_output_tokens)
+    payload = deployment.served.get(endpoint) or {}
+    return _output_limit(payload.get('max_output_tokens'))
+
+
+def deployment_route_supports_vision(
+    deployment: Deployment, endpoint: str, *, catalog: Any = None,
+) -> bool | None:
+    """A live process must not inherit a declaration for a different launch.
+
+    The published catalog may update client metadata for the same compatible
+    launch. Otherwise use the acquired alias's persisted declaration, rather
+    than advertising a projector that a different endpoint definition loads.
+    """
+    payload = deployment.served.get(endpoint) or {}
+    value = declared_vision(payload.get('supports_vision'))
+    if catalog is not None and endpoint in (getattr(catalog, 'endpoints', None) or {}):
+        try:
+            request = catalog.resolve_endpoint(endpoint).to_request()
+            catalog_value = declared_vision(request.served.get('supports_vision'))
+            if request.compat_key == deployment.compat_key:
+                value = catalog_value
+            elif (catalog_value is True and deployment.engine == 'llama.cpp'
+                  and projector_disabled(deployment.spec.get('runtime'))):
+                return False
+        except (ValueError, KeyError, AttributeError):
+            pass
+    if value is True and deployment.engine == 'llama.cpp' and projector_disabled(deployment.spec.get('runtime')):
+        return False
+    return value
 
 
 def catalog_routes(
@@ -150,7 +219,8 @@ def catalog_routes(
                 routes.append(GatewayRoute(
                     alias, 'openai', target.model, target.api_base,
                     key_env=target.api_key_env, origin='external',
-                    route_id=_route_id('external', alias) if dynamic else None))
+                    route_id=_route_id('external', alias) if dynamic else None,
+                    supports_vision=target.supports_vision))
                 continue
             if dynamic:
                 continue
@@ -165,6 +235,7 @@ def catalog_routes(
 def deployment_routes(
     deployments: list[Deployment], assignments: dict[str, list[int]],
     *, dynamic: bool = False, catalog: Any = None,
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> list[GatewayRoute]:
     """One route per (placed deployment, served endpoint alias).
 
@@ -173,36 +244,31 @@ def deployment_routes(
     does and live-vs-released never moves the rendered bytes. ``dynamic``: to
     the deployment's **own** service, with a managed id per (deployment,
     alias) (:func:`_route_id`), so same-model ``--dedicated`` deployments
-    share the alias and LiteLLM balances across them. Only ``vllm`` and
-    ``ollama`` render a service, so only they route.
+    share the alias and LiteLLM balances across them. Deployments that render a service can be routed.
     """
     routes: list[GatewayRoute] = []
     for deployment in sorted(deployments, key=lambda g: (g.created_at, g.id)):
         if deployment.id not in assignments:
             continue
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             served = served_name(deployment)
-            service = (vllm_service_name(deployment, unique=True) if dynamic
-                       else vllm_service_name_for(served))
+            service = openai_service_name(deployment, unique=dynamic)
             api_base = f'http://{service}:{VLLM_CONTAINER_PORT}/v1'
             for endpoint in sorted(deployment.served):
                 context = deployment_route_max_input_tokens(
                     deployment, endpoint, catalog=catalog)
-                levels = tuple((deployment.served.get(endpoint) or {}).get(
-                    'reasoning_efforts') or ())
-                # On upgrade, a live deployment may predate the capability
-                # field. The published catalog is authoritative for that alias.
-                if catalog is not None and endpoint in (
-                    getattr(catalog, 'endpoints', None) or {}
-                ):
-                    try:
-                        levels = tuple(catalog.endpoints[endpoint].reasoning_efforts)
-                    except (AttributeError, KeyError):
-                        pass
+                levels = deployment_declared_efforts(deployment, endpoint, catalog)
+                if (not levels and deployment.engine == 'llama.cpp'
+                        and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
+                    levels = (discovered_efforts or {}).get(deployment.compat_key, ())
                 routes.append(GatewayRoute(
                     endpoint, 'openai', served, api_base, origin='deployment',
                     route_id=_route_id(deployment.id, endpoint) if dynamic else None,
-                    max_input_tokens=context, reasoning_efforts=levels))
+                    max_input_tokens=context, reasoning_efforts=levels,
+                    max_output_tokens=deployment_route_max_output_tokens(
+                        deployment, endpoint, catalog=catalog),
+                    supports_vision=deployment_route_supports_vision(
+                        deployment, endpoint, catalog=catalog)))
         elif deployment.engine == 'ollama':
             host = deployment.spec.get('host') or deployment.id
             service = (ollama_service_name(deployment) if dynamic
@@ -245,6 +311,7 @@ def front_door_routes(
     registry: Sequence[GatewayRoute] = (),
     extra: Sequence[GatewayRoute] = (),
     extra_dynamic: Sequence[GatewayRoute] = (),
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[list[GatewayRoute], list[GatewayRoute]]:
     """``(static route table, dynamic routes)`` of a front door: one is empty.
 
@@ -256,12 +323,16 @@ def front_door_routes(
     if dynamic:
         by_id: dict[str | None, GatewayRoute] = {}
         for route in [*deployment_routes(
-                          deployments, assignments, dynamic=True, catalog=catalog),
+                          deployments, assignments, dynamic=True, catalog=catalog,
+                          discovered_efforts=discovered_efforts),
                       *catalog_routes(catalog, dynamic=True), *extra_dynamic]:
             by_id[route.route_id] = route
         return [], list(by_id.values())
-    return route_table(registry, catalog_routes(catalog),
-                       deployment_routes(deployments, assignments, catalog=catalog),
+    return route_table(registry, catalog_routes(
+                           catalog, managed=lambda alias, req: compose_catalog_route(
+                               alias, req, discovered_efforts=discovered_efforts)),
+                       deployment_routes(deployments, assignments, catalog=catalog,
+                                         discovered_efforts=discovered_efforts),
                        extra), []
 
 
@@ -280,12 +351,13 @@ def front_door_routes(
 def remembered_rows(
     deployments: list[Deployment], assignments: dict[str, list[int]], *,
     defined: set[str], extra: Sequence[GatewayRoute] = (),
+    discovered_efforts: dict[str, tuple[str, ...]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Registry rows for every placed deployment's alias, and every ``extra``
     route of a Model another backend runs, that ``defined`` (the published
     catalog aliases) does not cover.
 
-    A vLLM row carries ``served`` (the host is re-derived from it) and the
+    An OpenAI-compatible engine row carries ``served`` (the host is re-derived from it) and the
     effective ``max_input_tokens`` its server ran with; an Ollama row the tag
     and ``host``; an upstream row its ``api_base`` (and the window when
     known): each renders back (:func:`registry_route`) to the route the
@@ -295,16 +367,25 @@ def remembered_rows(
     for deployment in deployments:
         if deployment.id not in assignments:
             continue
-        if deployment.engine == 'vllm':
+        if deployment.engine in OPENAI_SERVER_ENGINES:
             served = served_name(deployment)
             for endpoint in sorted(deployment.served):
                 # The per-alias contract travels with the row: a row outlives
                 # its deployment, and a smaller alias may have been coalesced
                 # onto a larger shared-compatible process.
                 context = deployment_route_max_input_tokens(deployment, endpoint)
-                rows[endpoint] = {'engine': 'vllm', 'served': served,
+                rows[endpoint] = {'engine': deployment.engine, 'served': served,
                                   'max_input_tokens': context}
-                levels = (deployment.served.get(endpoint) or {}).get('reasoning_efforts')
+                limit = deployment_route_max_output_tokens(deployment, endpoint)
+                if limit is not None:
+                    rows[endpoint]['max_output_tokens'] = limit
+                vision = deployment_route_supports_vision(deployment, endpoint)
+                if vision is not None:
+                    rows[endpoint]['supports_vision'] = vision
+                levels = deployment_declared_efforts(deployment, endpoint)
+                if (not levels and deployment.engine == 'llama.cpp'
+                        and (deployment.served.get(endpoint) or {}).get('protocol', 'chat') == 'chat'):
+                    levels = (discovered_efforts or {}).get(deployment.compat_key, ())
                 if levels:
                     rows[endpoint]['reasoning_efforts'] = list(levels)
         elif deployment.engine == 'ollama':
@@ -318,6 +399,12 @@ def remembered_rows(
                                    'api_base': route.api_base}
             if route.max_input_tokens is not None:
                 row['max_input_tokens'] = route.max_input_tokens
+            if route.max_output_tokens is not None:
+                row['max_output_tokens'] = route.max_output_tokens
+            if route.supports_vision is not None:
+                row['supports_vision'] = route.supports_vision
+            if route.reasoning_efforts:
+                row['reasoning_efforts'] = list(route.reasoning_efforts)
             rows[route.alias] = row
     return {alias: row for alias, row in rows.items() if alias not in defined}
 
@@ -342,14 +429,16 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
     if not isinstance(row, dict):
         return None
     engine = row.get('engine')
-    if engine == 'vllm':
+    if engine in OPENAI_SERVER_ENGINES:
         served = row.get('served') or name
         return GatewayRoute(
             name, 'openai', served,
-            f'http://{vllm_service_name_for(served)}:{VLLM_CONTAINER_PORT}/v1',
+            f'http://{openai_service_name_for(served, engine)}:{VLLM_CONTAINER_PORT}/v1',
             origin='registry',
             max_input_tokens=_remembered_context(row),
-            reasoning_efforts=tuple(row.get('reasoning_efforts') or ()))
+            max_output_tokens=_output_limit(row.get('max_output_tokens')),
+            reasoning_efforts=parse_efforts(row.get('reasoning_efforts')) or (),
+            supports_vision=declared_vision(row.get('supports_vision')))
     if engine == 'ollama':
         host = row.get('host') or name
         return GatewayRoute(
@@ -360,7 +449,10 @@ def registry_route(name: str, row: Any) -> GatewayRoute | None:
         # A server this project does not run (a KubeAI cluster's gateway).
         return GatewayRoute(name, 'openai', row.get('served') or name,
                             str(row['api_base']), origin='registry',
-                            max_input_tokens=_remembered_context(row))
+                            max_input_tokens=_remembered_context(row),
+                            reasoning_efforts=parse_efforts(row.get('reasoning_efforts')) or (),
+                            max_output_tokens=_output_limit(row.get('max_output_tokens')),
+                            supports_vision=declared_vision(row.get('supports_vision')))
     return None
 
 
@@ -375,7 +467,10 @@ def registry_routes(registry: dict[str, Any] | None) -> list[GatewayRoute]:
 
 def upstream_route(deployment_id: str, endpoint: str, served: str,
                    api_base: str,
-                   max_input_tokens: int | None = None) -> GatewayRoute:
+                   max_input_tokens: int | None = None,
+                   max_output_tokens: int | None = None,
+                   supports_vision: bool | None = None,
+                   reasoning_efforts: tuple[str, ...] = ()) -> GatewayRoute:
     """A dynamic route to a server this project does not run (a KubeAI Model),
     with the same deterministic id as a Compose engine's dynamic route.
 
@@ -385,7 +480,10 @@ def upstream_route(deployment_id: str, endpoint: str, served: str,
     """
     return GatewayRoute(endpoint, 'openai', served, api_base, origin='upstream',
                         route_id=_route_id(deployment_id, endpoint),
-                        max_input_tokens=max_input_tokens)
+                        max_input_tokens=max_input_tokens,
+                        max_output_tokens=max_output_tokens,
+                        supports_vision=supports_vision,
+                        reasoning_efforts=reasoning_efforts)
 
 
 def _dump_route_registry(registry: dict[str, Any]) -> str:
@@ -462,6 +560,7 @@ def _litellm_service(
     dynamic_routing: bool = False,
     salt_key: bool = False,
     key_envs: Sequence[str] = (),
+    anthropic_transport: str = 'auto',
 ) -> dict[str, Any]:
     # Reference the managed key via ${...} rather than baking the literal secret
     # into the compose YAML. Its value lives in the sidecar .env next to the
@@ -494,6 +593,7 @@ def _litellm_service(
         # managed .env, so the fingerprint (which hashes the values a stanza
         # references) recreates the gateway when the key changes.
         environment[name] = '${' + name + '}'
+    environment.update(anthropic_transport_env(anthropic_transport))
     labels = {ENGINE_LABEL: 'litellm'}
     if config_hash is not None:
         # LiteLLM reads its routing config once at startup; the file is bind-
@@ -799,6 +899,7 @@ def render_front_door(
     dynamic_routing: bool,
     dynamic_routes: list[GatewayRoute] | None = None,
     ui_run_as: str | None = None,
+    anthropic_transport: str = 'auto',
 ) -> RenderedFrontDoor:
     """Render the gateway, its database, Open WebUI and the reverse proxy.
 
@@ -868,6 +969,7 @@ def render_front_door(
             dynamic_routing=dynamic_routing,
             salt_key=litellm_salt_key,
             key_envs=route_key_envs([*routes, *(dynamic_routes or [])]),
+            anthropic_transport=anthropic_transport,
         )
 
     # Open WebUI is its own standing front door, rendered whenever ``ui`` is set
@@ -1407,6 +1509,10 @@ class Gateway(ConvergeScaffold):
             'allowed_openai_params': params.get('allowed_openai_params'),
             'key_env': info.get('infer_stack_key_env'),
             'max_input_tokens': info.get('max_input_tokens'),
+            'max_output_tokens': info.get('max_output_tokens'),
+            'infer_stack_max_output_tokens': info.get('infer_stack_max_output_tokens'),
+            'supports_vision': info.get('supports_vision'),
+            'infer_stack_supports_vision': info.get('infer_stack_supports_vision'),
             'supports_reasoning': info.get('supports_reasoning'),
             'reasoning_effort_levels': info.get('reasoning_effort_levels'),
         }
@@ -1427,12 +1533,26 @@ class Gateway(ConvergeScaffold):
         current = dict(current)
         if desired.get('max_input_tokens') is None:
             current['max_input_tokens'] = None
+        # Ignore synthesized output limits only when neither side owns an
+        # override. A removed managed override must reconcile, not linger.
+        if (desired.get('max_output_tokens') is None
+                and current.get('infer_stack_max_output_tokens') is None):
+            current['max_output_tokens'] = None
+        # False is an explicit opt-out, not missing metadata. Only ignore
+        # upstream-synthesized vision when neither side owns a declaration.
+        if (desired.get('supports_vision') is None
+                and current.get('infer_stack_supports_vision') is None):
+            current['supports_vision'] = None
         # LiteLLM may derive a false/empty reasoning capability from its own
         # model map. Only infer-stack's positive per-endpoint declaration is
         # authoritative; don't churn an otherwise identical legacy route.
-        if not desired.get('allowed_openai_params'):
+        managed_reasoning = (
+            'reasoning_effort' in (current.get('allowed_openai_params') or ())
+            and bool(current.get('reasoning_effort_levels'))
+        )
+        if not desired.get('allowed_openai_params') and not managed_reasoning:
             current['allowed_openai_params'] = None
-        if not desired.get('reasoning_effort_levels'):
+        if not desired.get('reasoning_effort_levels') and not managed_reasoning:
             current['supports_reasoning'] = None
             current['reasoning_effort_levels'] = None
         return desired == current

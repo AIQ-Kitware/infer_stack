@@ -287,7 +287,8 @@ class KubeNodeClassifyCLI(_PathOverridesMixin):
     pool = kw.Value(None, type=str)
     machine_class = kw.Value(None, type=str, alias=['class'])
     site = kw.Value(None, type=str)
-    namespace = kw.Value('kubeai', type=str)
+    # kwconf supports fields that shadow the inherited namespace property.
+    namespace = kw.Value('kubeai', type=str)  # pyrefly: ignore[bad-override]
     release = kw.Value('kubeai', type=str)
     apply = kw.Value(False, isflag=True)
     dry_run = kw.Value(False, isflag=True, alias=['plan'])
@@ -347,7 +348,8 @@ class KubeSetupCLI(_PathOverridesMixin):
 
     __command__ = 'setup'
     apply = kw.Value(False, isflag=True, help='Apply the displayed managed changes.')
-    namespace = kw.Value(None, type=str, help='KubeAI namespace (default: configured namespace or kubeai).')
+    # kwconf supports fields that shadow the inherited namespace property.
+    namespace = kw.Value(None, type=str, help='KubeAI namespace (default: configured namespace or kubeai).')  # pyrefly: ignore[bad-override]
     release = kw.Value('kubeai', type=str, help='KubeAI Helm release name.')
     gpu = kw.Value(
         'auto', type=str, choices=['auto', 'nvidia', 'none'],
@@ -361,7 +363,8 @@ class KubeSetupCLI(_PathOverridesMixin):
         None, type=str,
         help='Optional KubeAI chart version pin (existing/default chart version otherwise).',
     )
-    values = kw.Value(
+    # Read this kwconf field by key to distinguish it from Mapping.values().
+    values = kw.Value(  # pyrefly: ignore[bad-override]
         None, type=str,
         help='Optional operator KubeAI Helm values file. Its settings win; discovered profiles fill missing names.',
     )
@@ -415,9 +418,9 @@ class K3sJoinCLI(kw.Config):
     """Join this machine to a K3s server as an agent."""
 
     __command__ = 'join'
-    server = kw.Value(None, type=str, required=True, help='K3s server URL, e.g. https://host:6443.')
-    token_file = kw.Value(
-        None, type=str, required=True,
+    server: str = kw.Value(type=str, required=True, help='K3s server URL, e.g. https://host:6443.')
+    token_file: str = kw.Value(
+        type=str, required=True,
         help='File containing the K3s node token (keeps the secret out of argv/history).',
     )
     node_name = kw.Value(None, type=str, help='Optional Kubernetes node name.')
@@ -574,7 +577,8 @@ class KubeInventoryCLI(_PathOverridesMixin):
     """Describe Kubernetes, GPU and KubeAI facts, including partial installations."""
 
     __command__ = 'inventory'
-    namespace = kw.Value(None, type=str, help='Configured KubeAI namespace override.')
+    # kwconf supports fields that shadow the inherited namespace property.
+    namespace = kw.Value(None, type=str, help='Configured KubeAI namespace override.')  # pyrefly: ignore[bad-override]
     release = kw.Value('kubeai', type=str, help='KubeAI Helm release name.')
     base_url = kw.Value(None, type=str, help='Configured KubeAI OpenAI API URL override.')
     json = kw.Value(False, isflag=True, help='Emit structured facts and probe errors.')
@@ -625,7 +629,8 @@ class KubeInstallCLI(KubeInventoryCLI):
     gpu = kw.Value('nvidia', type=str, choices=['nvidia', 'none'], help='Use none with explicit CPU resource profiles.')
     apply = kw.Value(False, isflag=True, alias=['yes'], help='Apply the displayed Helm installation plan.')
     dry_run = kw.Value(False, isflag=True, alias=['plan'], help='Only inspect values, even with --apply.')
-    values = kw.Value(None, type=str, help='Additional Helm values; custom named profiles take precedence.')
+    # Read this kwconf field by key to distinguish it from Mapping.values().
+    values = kw.Value(None, type=str, help='Additional Helm values; custom named profiles take precedence.')  # pyrefly: ignore[bad-override]
     chart = kw.Value('kubeai/kubeai', type=str, help='KubeAI chart reference.')
     version = kw.Value(None, type=str, help='Chart version; preserves installed version by default.')
 

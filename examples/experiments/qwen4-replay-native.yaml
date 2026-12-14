@@ -1,0 +1,11 @@
+# Direct backend experiment only. Check that your llama.cpp build actually
+# recognizes these request fields. A 200 response alone is not evidence.
+variants:
+  baseline: {}
+  no-historical-thinking:
+    chat_template_kwargs:
+      preserve_thinking: false
+  dry-04:
+    dry_multiplier: 0.4
+  dry-08:
+    dry_multiplier: 0.8

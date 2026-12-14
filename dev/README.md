@@ -69,6 +69,24 @@ When working in this repository, an agent should use `dev/` as follows:
 The goal is not to document every mistake. The goal is to make the next agent
 less likely to repeat the mistakes that matter.
 
+## Local type checks
+
+Install ty and Pyrefly as local tools and run both from an activated
+development environment.
+
+```sh
+uv tool install ty@latest
+uv tool install pyrefly@latest
+uv pip install -e '.[tests,tui,postgres]' huggingface-hub ruamel.yaml transformers
+ty check infer_stack
+pyrefly check infer_stack
+```
+
+The extra packages let the checkers resolve optional imports, including
+`transformers` for the standalone context stress test. Pyrefly reads the
+existing mypy settings. Use `pyrefly check --preset default infer_stack` to
+inspect its broader diagnostics.
+
 ---
 
 # `dev/benchmark-candidates/`

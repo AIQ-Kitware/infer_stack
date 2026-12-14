@@ -201,3 +201,112 @@ with their log tails so a single file tells you what broke and where.
 
 Each run uses a fresh `INFER_STACK_DATA_DIR` inside its results dir, so runs are
 independent and the ledger/compose artifacts travel with the report.
+
+## Live Breeze / dual-GPU llama.cpp workload validation
+
+On the real local Compose host, with two pinned Breeze endpoints and three
+pinned llama.cpp endpoints (first GPU, second GPU, both GPUs), run:
+
+```bash
+python -m dev.e2e_tests.workload_gpu --slot default --apply \
+    --breeze BREEZE_FIRST BREEZE_SECOND \
+    --qwen QWEN_FIRST QWEN_SECOND QWEN_DUAL --benchmark
+```
+
+Use the actual local aliases; the harness reads physical GPU pins and the
+speech gateway URL from the configured catalog. `--apply` authorizes temporarily
+replacing the selected standing workload. It rejects any other active lease or
+initial slot containing unrelated endpoints before changing anything. It checks
+the mixed workload, dual-GPU Qwen, and (with `--benchmark`) serial native Qwen
+performance sweeps. Add `--repeat-breeze` for single/dual/single speech-pool
+transitions. Omit `--benchmark` for only the live readiness and placement tests.
+There are no prompts, parallel terminal commands or manual sampling steps.
+
+The harness samples all host GPU memory and negotiated links throughout startup
+and serving, checks actual Docker reservations and container continuity, and
+associates CUDA process memory with the corresponding container. When available,
+numeric llama.cpp model-buffer diagnostics add evidence about actual model
+placement; CUDA memory alone is not proof of the layer distribution. It records
+sampled minimum free VRAM rather than declaring an unmeasured desktop headroom
+requirement. The benchmark uses the existing durable ledger and report archive.
+
+A test attempts to restore the original endpoint set (not the original warm
+containers or jobs) on success or failure. A failed restoration is reported;
+Ctrl-C/host failure cannot guarantee recovery. Do not run this against a slot
+serving important traffic. The printed hyperlink opens the results directory. `workload-results.zip` contains the
+structured test results, sampled telemetry, and any benchmark archive or partial
+ledger. It does not contain environment files, raw Docker logs or a catalog
+copy. Raw operational diagnostics remain on the local terminal.
+
+### Speed/context frontier
+
+After the placement smoke test has passed, use `--performance-sweep` instead
+of `--benchmark` to skip the smoke tests and run a transient Qwen speed/context
+matrix. The generated native suite checks single-card context capacities of
+32, 64, 128, 192 and 256 Ki tokens, dual-card layer splits, selected F16 cache
+variants, two asymmetric splits, and an experimental matched 64 Ki F16 tensor
+split. `--fit off` is required for that last case. Unsupported cases may fail;
+the native runner retains its partial observations. The selected standing
+workload is restored in the same cleanup path. The local suite is not copied
+into the shareable archive; resolved public options identify its variants.
+The default performance sweep has one repetition with three prefix phases,
+512 generated tokens, and six prompt lengths (cases that cannot fit a target
+skip it). Use `--repeats` or `--contexts` to refine later measurements. No
+persistent endpoint definitions are added. This measures serving performance,
+not answer quality or guaranteed desktop headroom.
+
+### Short screening study
+
+Prefer `--performance-screen` for exploration after obtaining a first-GPU
+128 Ki Q8 baseline. It samples six variants, beginning with the other single
+GPU and dual-GPU layer split, then the larger allocation, matched F16
+layer/tensor pair, and one asymmetric split favoring the second single-GPU
+profile. It defaults to 8,192 and 28,672 input tokens, 512 generated tokens,
+one repeat, and the native three prefix phases. The screen probes configured
+capacity, not near-full-context usability.
+
+`--screen-budget` (default 900 seconds) limits native benchmark wall time.
+The screen also caps per-case acquisition at 180 seconds and request timeout
+at 90 seconds. The parent signals the child once at the budget or Ctrl-C,
+waits for cooperative lease cleanup and partial export, and then restores
+the original slot. Cleanup/restoration can extend past the budget; there is
+no forced kill. Partial coverage is reported explicitly in `result.json`.
+No need to watch GPU state or run commands during the test.
+
+To stop a pre-budget harness already running a native benchmark, run
+`python -m dev.e2e_tests.stop_workload_benchmark REPORT_DIR`. The Linux helper
+identifies the benchmark by its exact results/archive arguments and workload
+parent, signals only that child, and waits for the wrapper to finish cleanup
+and restoration. It does not release arbitrary leases or interrupt a new
+campaign. The old harness may report failure on intentional cancellation.
+
+After the initial screen, use `--performance-screen --screen-stage refine`
+for five matched layer-split configurations: asymmetric 128 Ki F16 and Q8,
+automatic 128 Ki F16, the second GPU's 128 Ki Q8 control, and asymmetric
+192 Ki F16. The default input lengths are 8,192, 28,672 and 57,344 tokens.
+It uses the same time budget and evidence/restoration path. This samples
+configured capacity; a separate near-full-context test is still needed for
+finalists. The summary counts completed native case IDs, not just profiles.
+
+
+### Near-full-context screen for long interactive sessions
+
+Use `--performance-screen --screen-stage long-session` when sustained decode
+and incremental prefill at high context occupancy matter more than short-prompt
+peak throughput. The three cases are automatic dual-GPU layer splitting at
+196,608 context with Q8 and F16 KV caches (matched precision comparison), then
+single second GPU at 131,072 with Q8 (mixed-workload alternative). Neither
+precision is a requirement. The dual source must not have a forced split ratio.
+
+The default targets are 147,456 and 98,304 prompt tokens, in that order, with
+512 generated tokens and one repeat. These approximate 75% of the larger and
+smaller capacities; the larger cases also share the smaller target for a
+matched-input comparison. The single-GPU case skips the larger target. Fresh,
+identical and extended-prefix requests distinguish full prefill from cached
+and incremental serving. This is a synthetic proxy for long sessions, not a
+multi-turn agent or compaction benchmark; reported token counts and cache hits
+are the evidence of actual occupancy and reuse. The per-request deadline is
+240 seconds to accommodate long fresh prefill. Acquisition stays capped at
+180 seconds and the independent 900-second screening budget still applies.
+Partial coverage is preserved and the original standing workload is restored
+through the existing cleanup path. No catalog entries are created.

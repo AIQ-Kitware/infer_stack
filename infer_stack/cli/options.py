@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import argparse
+
 from ..paths import CONFIG_DIR_ENV
 from ..paths import DATA_DIR_ENV
 import kwconf as kw
@@ -45,8 +47,48 @@ def reclaim_swallowed_positionals(config) -> None:
             raise SystemExit(f'--{key} takes no value (got {got!r})')
 
 
+class _ExtendListAction(argparse.Action):
+    """Accumulate explicit list occurrences, replacing rather than extending defaults."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from kwconf.argparse_ext import mark_explicit
+
+        previous = getattr(namespace, self.dest, self.default)
+        if previous is self.default:
+            previous = []
+        setattr(namespace, self.dest, [*(previous or []), *values])
+        mark_explicit(parser, namespace, self.dest)
+
+
+def _make_list_option_repeatable(parser, dest):
+    """Replace kwconf's last-occurrence-wins action for one opt-in list field.
+
+    kwconf 0.11 builds a store-like action even for nargs='+'. Install an
+    argparse action on the generated parser (including the modal leaf parser)
+    while retaining the original aliases, token conversion and help. The
+    conflict-resolving group removes the old action through argparse itself.
+    """
+    actions = [a for a in parser._actions if a.dest == dest and a.option_strings]
+    if len(actions) != 1 or actions[0].nargs != '+':
+        raise RuntimeError(f'expected one multi-value CLI option for {dest}')
+    action = actions[0]
+    group = parser.add_argument_group('repeatable options', conflict_handler='resolve')
+    group.add_argument(*action.option_strings, dest=dest, action=_ExtendListAction,
+                       nargs=action.nargs, type=action.type, default=action.default,
+                       required=action.required, choices=action.choices,
+                       metavar=action.metavar, help=action.help)
+
+
 class _FlagSafeMixin(kw.Config):
     """Parses ``--flag positional`` as a flag and a positional (see above)."""
+
+    __repeatable_list_options__ = ()
+
+    def _populate_argparse_parser(self, parser, **kwargs):
+        parser = super()._populate_argparse_parser(parser, **kwargs)
+        for dest in self.__repeatable_list_options__:
+            _make_list_option_repeatable(parser, dest)
+        return parser
 
     @classmethod
     def cli(cls, *args, **kwargs):

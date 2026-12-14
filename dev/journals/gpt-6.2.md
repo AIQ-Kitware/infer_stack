@@ -180,3 +180,24 @@ Validation: 60 focused registry/suggestion/Maya tests pass using an import-only
 ubelt shim; the Textual suite is skipped because Textual is missing, kwconf is
 also unavailable, and no live GPU execution was attempted. CLI and TUI
 regressions are included for execution with the normal project dependencies.
+
+## 2026-12-05 12:04:11 -0500
+
+Model: GPT-6.2 (ChatGPT; further configuration not available).
+User intent: register a short-lived benchmark variant directly from YAML with
+one CLI command, rather than opening the catalog editor or calling Python APIs.
+Extend endpoint add with literal YAML, stdin, and file inputs. Reuse the
+existing catalog writer and collision guard instead of inventing a second
+schema or merge path. Require a complete endpoint and reject mixing YAML with
+field-building flags; permit a single named mapping without NAME so the output
+of endpoint show can be round-tripped. Validate the raw mapping before
+canonicalizing legacy names, and compare the canonical entry for idempotency.
+The Q8 128K example is derived from the existing 256K registry profile; it does
+not require a new model definition if that profile is already registered.
+Validation: Python compilation and git diff --check passed. The CLI test suite
+could not start because ubelt and kwconf are unavailable in this environment;
+regressions exercise modal CLI routing, nested YAML, collision behavior,
+validation, file and stdin inputs. A direct smoke check of the mutation method
+with the real catalog parser/writer and an import-only ubelt shim passed; this
+does not exercise the kwconf parser. Run tests/test_cli_catalog.py in the
+normal project environment before merging.

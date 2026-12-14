@@ -86,6 +86,9 @@ def _requirements(model, constraints, gpu_count, min_vram):
             text += f', CUDA compute >= {float(low):.1f}'
         if high is not None:
             text += f', CUDA compute <= {float(high):.1f}'
+    host_min = constraints.get('min_host_available_gib')
+    if host_min is not None:
+        text += f', at least {float(host_min):g} GiB available host RAM (advisory)'
     for hints in (model.gpu_name_hints, constraints.get('gpu_name_hints')):
         if hints:
             text += f', GPU name contains one of {", ".join(hints)}'
@@ -135,17 +138,28 @@ def profile_choices(inventory: dict[str, Any], *, reserve_display_gpu=False,
             unsupported = unsupported_runtime_fields(rt)
         warnings = []
         if not hardware_fit:
+            available = (inventory.get('host_memory') or {}).get('available_kib')
+            available_ram = (f'{available / 1024**2:.1f} GiB' if isinstance(available, (int, float))
+                             else 'unknown')
             warnings.append(f'Outside suggested hardware: requires {requirements}. '
-                            f'Available: {inventory_summary}. Import and edit before trying, '
+                            f'Available: {inventory_summary}; host RAM available: {available_ram}. '
+                            'Import and edit before trying, '
                             'or try the unchanged recipe; normal placement checks still apply.')
         if unsupported:
             warnings.append('Current KubeAI backend cannot launch this recipe '
                             f'({", ".join(unsupported)}). Import is allowed; use Compose '
                             'or a supported cluster configuration to acquire.')
+        # Explicit endpoint metadata overrides the model-level image modality.
+        # Keep the legacy description for profiles without a declaration.
+        modalities = list(model.modalities)
+        if ep.get('supports_vision') is True and 'image' not in modalities:
+            modalities.append('image')
+        elif ep.get('supports_vision') is False:
+            modalities = [m for m in modalities if m != 'image']
         rows.append({
-            'name': name, 'source': model.hf_model_id,
-            'tier': model.suggestion_tier if variant.get('suggest_by_default', True) else 'optional',
-            'modalities': ', '.join(model.modalities),
+            'name': name, 'source': model.hf_model_id, 'engine': ep['engine'],
+            'tier': model.suggestion_tier if constraints.get('suggest_by_default', True) else 'optional',
+            'modalities': ', '.join(modalities),
             'context': rt.get('max_model_len'),
             'gpu_count': gpu_count,
             'min_vram_gib': place.get('min_vram_gib'),

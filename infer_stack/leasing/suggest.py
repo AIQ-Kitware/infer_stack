@@ -101,7 +101,8 @@ class SuggestionModel:
     requires_ampere: bool = False
     # Optional class constraints for the *default endpoint* only.  Supported
     # keys mirror variant gates: min/max compute capability, min/max per-GPU
-    # VRAM, and gpu_name_hints.  This lets a model source remain suggestible on
+    # VRAM, gpu_name_hints, min_host_available_gib, and suggest_by_default.
+    # This lets a model source remain suggestible on
     # (say) high-VRAM Turing while the normal default endpoint stays Ampere+.
     default_hardware: dict[str, Any] = field(default_factory=dict)
     defaults: dict[str, Any] = field(default_factory=dict)
@@ -115,6 +116,10 @@ class SuggestionModel:
     revision: str | None = None
     # Human-readable evidence/caveats for the default serving profile.
     profile_note: str = ''
+    # Host/offload tables are part of the download, not the GPU allocation.
+    # None preserves the catalog's ordinary cached-weight heuristic.
+    weight_floor: bool | None = None
+    engine: str = 'vllm'
 
     @classmethod
     def from_entry(cls, name: str, spec: dict[str, Any]) -> SuggestionModel:
@@ -132,6 +137,8 @@ class SuggestionModel:
             hf_model_id=spec['hf_model_id'],
             revision=spec.get('revision'),
             profile_note=str(spec.get('profile_note') or ''),
+            weight_floor=spec.get('weight_floor'),
+            engine=spec.get('engine', 'vllm'),
             served_model_name=spec.get('served_model_name'),
             family=spec.get('family'),
             suggestion_tier=tier,
@@ -440,8 +447,26 @@ def _host_gpus(
     return _default_host_gpus(model, gpus)
 
 
+def host_memory_fits(constraints: dict[str, Any], inventory: dict[str, Any]) -> bool:
+    """Optional recommendation gate, independent of GPU placement.
+
+    Unknown available memory (including GPU-only simulations and cluster
+    inventories) is not positive evidence of sufficient headroom. Explicit
+    browse/import still renders these profiles with an advisory warning.
+    """
+    minimum = constraints.get('min_host_available_gib')
+    if minimum is None:
+        return True
+    available = (inventory.get('host_memory') or {}).get('available_kib')
+    return isinstance(available, (int, float)) and available >= float(minimum) * 1024**2
+
+
 def fits_on(model: SuggestionModel, gpus: list[dict[str, Any]]) -> bool:
-    """True iff the default endpoint or at least one variant fits this host."""
+    """GPU fit of the default endpoint or at least one variant.
+
+    The catalog compiler separately checks advisory host-memory requirements
+    on individual profiles.
+    """
     if _default_host_gpus(model, gpus):
         return True
     return any(
@@ -634,8 +659,11 @@ def suggest_catalog(
             models[model.name]['revision'] = model.revision
 
         default_host = _default_host_gpus(model, gpus)
-        if default_host or include_unfitting:
-            endpoint: dict[str, Any] = {'engine': 'vllm', 'model': model.name}
+        show_default = (all_models or model.name in requested
+                        or model.default_hardware.get('suggest_by_default', True))
+        if show_default and (include_unfitting or (
+                default_host and host_memory_fits(model.default_hardware, inventory))):
+            endpoint: dict[str, Any] = {'engine': model.engine, 'model': model.name}
             if model.protocol != 'chat':
                 endpoint['protocol'] = model.protocol
             if model.reasoning_efforts:
@@ -644,6 +672,8 @@ def suggest_catalog(
                 endpoint['placement'] = {
                     'min_vram_gib': model.min_vram_gib_per_replica,
                 }
+            if model.weight_floor is not None:
+                endpoint.setdefault('placement', {})['weight_floor'] = model.weight_floor
             if default_host and (model.gpu_name_hints or _profile_needs_pin(
                 model, model.default_hardware, gpus
             )):
@@ -669,19 +699,26 @@ def suggest_catalog(
             if (not all_models and not variant.get('suggest_by_default', True)):
                 continue
             variant_host = _variant_host_gpus(model, variant, gpus)
-            if variant_host or include_unfitting:
+            if include_unfitting or (variant_host and host_memory_fits(variant, inventory)):
                 matching_variants.append((variant_name, variant, variant_host))
 
         for variant_name, variant, variant_host in matching_variants:
             variant_endpoint: dict[str, Any] = {
-                'engine': 'vllm',
+                'engine': variant.get('engine', model.engine),
                 'model': model.name,
             }
             if model.protocol != 'chat':
                 variant_endpoint['protocol'] = model.protocol
             if model.reasoning_efforts:
                 variant_endpoint['reasoning_efforts'] = list(model.reasoning_efforts)
+            # Vision is a serving capability: variants of one checkpoint can
+            # load different projectors (or no projector). Keep it per alias.
+            if 'supports_vision' in variant:
+                variant_endpoint['supports_vision'] = variant['supports_vision']
             placement: dict[str, Any] = {}
+            weight_floor = variant.get('weight_floor', model.weight_floor)
+            if weight_floor is not None:
+                placement['weight_floor'] = weight_floor
             min_vram = variant.get('min_vram_gib_per_replica')
             if min_vram is None:
                 min_vram = model.min_vram_gib_per_replica

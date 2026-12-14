@@ -61,7 +61,7 @@ RESERVED_KEY_ENVS = frozenset({
 #: Endpoint keys that describe a runtime infer-stack realizes, so they mean
 #: nothing beside ``external:``.
 MANAGED_ONLY_KEYS = ('engine', 'model', 'host', 'runtime', 'placement', 'sharing',
-                     'reclaim', 'served_name', 'public_name')
+                     'reclaim', 'served_name', 'public_name', 'max_output_tokens')
 
 
 def external_errors(name: str, raw: dict[str, Any], external: Any) -> list[str]:
@@ -78,6 +78,9 @@ def external_errors(name: str, raw: dict[str, Any], external: Any) -> list[str]:
     errors = [f"endpoint {name!r} is external: {key!r} describes a runtime "
               'infer-stack runs and does not apply'
               for key in MANAGED_ONLY_KEYS if key in raw]
+    vision = raw.get('supports_vision')
+    if vision is not None and (type(vision) is not bool or raw.get('protocol') not in (None, 'chat')):
+        errors.append(f"endpoint {name!r}: supports_vision must be a boolean on a chat endpoint")
     if not isinstance(external, dict):
         return errors + [f"endpoint {name!r}: 'external' must be a mapping "
                          '(api_base, model, optional api_key_env)']
@@ -133,6 +136,7 @@ class ExternalTarget:
     api_base: str
     model: str
     api_key_env: str | None = None
+    supports_vision: bool | None = None
 
     kind = 'external'
 
@@ -223,6 +227,8 @@ class ResolvedEndpoint:
                                       'request': dataclasses.asdict(self.target.request)}
         else:
             target = {'kind': 'external', **dataclasses.asdict(self.target)}
+            if target['supports_vision'] is None:
+                target.pop('supports_vision')  # preserve legacy semantic keys
         return {'alias': self.alias, 'protocol': self.protocol, 'target': target}
 
     def semantic_key(self) -> str:
