@@ -233,3 +233,29 @@ def test_refinement_is_matched_and_keeps_explicit_pins():
     assert long == {**a, 'runtime.max_model_len': 196608}
     assert all(c['set']['runtime.env.LLAMA_ARG_SPLIT_MODE'] == 'layer' for c in cases)
     assert suite['execution']['timeout'] == 180
+
+
+def test_long_session_prioritizes_near_full_context_and_matches_precision():
+    from dev.e2e_tests.qwen_performance import LONG_SESSION_CONTEXTS, performance_suite
+    args = SimpleNamespace(qwen=['first', 'second', 'both'], contexts=LONG_SESSION_CONTEXTS,
+                           generation_tokens=512, repeats=1, timeout=1800)
+    pins = {'first': [4], 'second': [7], 'both': [7, 4]}
+    endpoints = {name: {'model': 'same', 'runtime': {'image': 'same',
+                 'command': ['--ctx-size', '{max_model_len}', '--fit', 'on']}}
+                 for name in args.qwen}
+    suite = performance_suite(args, pins, endpoints, screening=True, screen_stage='long-session')
+    assert suite['name'] == 'qwen-long-session-screen'
+    assert suite['workload']['contexts'] == [147456, 98304]
+    assert [c['profile'] for c in suite['endpoints']] == ['both', 'both', 'second']
+    q8, f16, single = [c['set'] for c in suite['endpoints']]
+    k, v = 'runtime.env.LLAMA_ARG_CACHE_TYPE_K', 'runtime.env.LLAMA_ARG_CACHE_TYPE_V'
+    assert q8[k] == q8[v] == 'q8_0'
+    assert f16 == {**q8, k: 'f16', v: 'f16'}
+    assert q8['runtime.max_model_len'] == 196608
+    assert single == {**q8, 'runtime.max_model_len': 131072, 'placement.gpu_indices': [7]}
+    assert 'runtime.env.LLAMA_ARG_TENSOR_SPLIT' not in q8
+    assert suite['execution']['timeout'] == 180
+    assert suite['execution']['request_timeout'] == 240
+    endpoints['both']['runtime']['env'] = {'LLAMA_ARG_TENSOR_SPLIT': '1,2'}
+    with pytest.raises(ValueError, match='automatically balanced'):
+        performance_suite(args, pins, endpoints, screening=True, screen_stage='long-session')

@@ -287,3 +287,26 @@ automatic 128 Ki F16, the second GPU's 128 Ki Q8 control, and asymmetric
 It uses the same time budget and evidence/restoration path. This samples
 configured capacity; a separate near-full-context test is still needed for
 finalists. The summary counts completed native case IDs, not just profiles.
+
+
+### Near-full-context screen for long interactive sessions
+
+Use `--performance-screen --screen-stage long-session` when sustained decode
+and incremental prefill at high context occupancy matter more than short-prompt
+peak throughput. The three cases are automatic dual-GPU layer splitting at
+196,608 context with Q8 and F16 KV caches (matched precision comparison), then
+single second GPU at 131,072 with Q8 (mixed-workload alternative). Neither
+precision is a requirement. The dual source must not have a forced split ratio.
+
+The default targets are 147,456 and 98,304 prompt tokens, in that order, with
+512 generated tokens and one repeat. These approximate 75% of the larger and
+smaller capacities; the larger cases also share the smaller target for a
+matched-input comparison. The single-GPU case skips the larger target. Fresh,
+identical and extended-prefix requests distinguish full prefill from cached
+and incremental serving. This is a synthetic proxy for long sessions, not a
+multi-turn agent or compaction benchmark; reported token counts and cache hits
+are the evidence of actual occupancy and reuse. The per-request deadline is
+240 seconds to accommodate long fresh prefill. Acquisition stays capped at
+180 seconds and the independent 900-second screening budget still applies.
+Partial coverage is preserved and the original standing workload is restored
+through the existing cleanup path. No catalog entries are created.

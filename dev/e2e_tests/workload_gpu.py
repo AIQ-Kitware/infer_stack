@@ -459,7 +459,8 @@ def main():
     from infer_stack._terminal import print_artifact_path
     from infer_stack.paths import data_root
     import yaml
-    from .qwen_performance import (REFINE_CONTEXTS, SCREEN_BUDGET_SECONDS, SCREEN_CONTEXTS,
+    from .qwen_performance import (LONG_SESSION_CONTEXTS, REFINE_CONTEXTS,
+                                  SCREEN_BUDGET_SECONDS, SCREEN_CONTEXTS,
                                   SPEED_CONTEXTS, SPEED_GENERATION_TOKENS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--slot', required=True, help='Standing slot the test may temporarily replace and restore')
@@ -472,9 +473,9 @@ def main():
     performance.add_argument('--performance-sweep', action='store_true',
                              help='Skip smoke tests; compare the full context/cache/split matrix')
     performance.add_argument('--performance-screen', action='store_true',
-                             help='Sample six priority variants within a measurement time budget')
-    parser.add_argument('--screen-stage', choices=('initial', 'refine'), default='initial',
-                        help='Initial screen or matched cache/placement refinement')
+                             help='Sample priority variants within a measurement time budget')
+    parser.add_argument('--screen-stage', choices=('initial', 'refine', 'long-session'), default='initial',
+                        help='Initial screen, matched refinement or near-full-context study')
     parser.add_argument('--screen-budget', type=float, default=SCREEN_BUDGET_SECONDS,
                         help='Screening measurement seconds, excluding cleanup/restoration (default: 900)')
     parser.add_argument('--timeout', type=float, default=1800)
@@ -485,10 +486,11 @@ def main():
     args = parser.parse_args()
     performance_mode = args.performance_sweep or args.performance_screen
     if args.screen_stage != 'initial' and not args.performance_screen:
-        parser.error('--screen-stage refine requires --performance-screen')
+        parser.error('--screen-stage requires --performance-screen')
     if args.contexts is None:
         if args.performance_screen:
-            args.contexts = REFINE_CONTEXTS if args.screen_stage == 'refine' else SCREEN_CONTEXTS
+            args.contexts = {'initial': SCREEN_CONTEXTS, 'refine': REFINE_CONTEXTS,
+                             'long-session': LONG_SESSION_CONTEXTS}[args.screen_stage]
         else:
             args.contexts = SPEED_CONTEXTS if args.performance_sweep else '2048,16384'
     if args.generation_tokens is None:

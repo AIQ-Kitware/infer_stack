@@ -9,6 +9,8 @@ SPEED_CONTEXTS = '8192,28672,57344,114688,184320,237568'
 SPEED_GENERATION_TOKENS = 512
 SCREEN_CONTEXTS = '8192,28672'
 REFINE_CONTEXTS = '8192,28672,57344'
+# Prioritize the operating region before the common-size control.
+LONG_SESSION_CONTEXTS = '147456,98304'
 SCREEN_BUDGET_SECONDS = 900
 
 
@@ -76,7 +78,16 @@ def performance_suite(args, expected, endpoints, *, screening=False, screen_stag
         return {'profile': name, 'set': changes}
 
     favor_second = '1,2' if expected[dual][1] == expected[q1][0] else '2,1'
-    if screening and screen_stage == 'refine':
+    if screening and screen_stage == 'long-session':
+        # At 75% occupancy of 192 Ki and 128 Ki, respectively. The
+        # common 96 Ki target also separates capacity from actual prompt
+        # length. Prioritize the matched long-context precision pair.
+        if endpoints[dual]['runtime'].get('env', {}).get('LLAMA_ARG_TENSOR_SPLIT'):
+            raise ValueError('long-session comparison requires an automatically balanced dual profile')
+        cases = [entry(dual, 196608),
+                 entry(dual, 196608, cache='f16'),
+                 entry(q1, 131072)]
+    elif screening and screen_stage == 'refine':
         # Isolate cache precision at the promising asymmetric split, then
         # isolate placement at F16. Recheck the noisy single-GPU baseline
         # and sample higher capacity only after the matched comparisons.
@@ -114,8 +125,10 @@ def performance_suite(args, expected, endpoints, *, screening=False, screen_stag
         cases.append(entry(dual, 65536, split='tensor', cache='f16', tensor=True))
     return {
         'schema': 'infer-stack-benchmark-suite/1',
-        'name': ('qwen-speed-context-refine' if screen_stage == 'refine' else 'qwen-speed-context-screen')
-                if screening else 'qwen-speed-context-study',
+        'name': ({'initial': 'qwen-speed-context-screen',
+                  'refine': 'qwen-speed-context-refine',
+                  'long-session': 'qwen-long-session-screen'}[screen_stage]
+                 if screening else 'qwen-speed-context-study'),
         'endpoints': cases,
         'workload': {
             'contexts': [int(x.strip()) for x in args.contexts.split(',')],
@@ -125,7 +138,10 @@ def performance_suite(args, expected, endpoints, *, screening=False, screen_stag
         },
         'execution': {
             'timeout': min(args.timeout, 180) if screening else args.timeout,
-            'request_timeout': min(args.timeout, 90) if screening else args.timeout,
+            # Near-full fresh prefill can exceed the short screen's 90 s.
+            # The independent wall-clock screen budget still caps the run.
+            'request_timeout': min(args.timeout, 240 if screen_stage == 'long-session' else 90)
+                               if screening else args.timeout,
             'incompatible_hardware': 'skip',
         },
     }
